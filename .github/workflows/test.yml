@@ -26,7 +26,7 @@ jobs:
       - run: sh tests/ui.sh
         working-directory: leebrowser
       - run: |
-          LEEGUI_TEST_VIEW_JS='setTimeout(() => { const v = document.querySelector("video"); v?.play?.().catch(e => window.why = String(e)); setTimeout(() => document.title = "S:" + JSON.stringify({ t: v?.currentTime, ready: v?.readyState, net: v?.networkState, src: v?.src?.slice(0, 30), why: window.why, mse: [typeof MediaSource, typeof ManagedMediaSource, window.MediaSource?.isTypeSupported("video/mp4; codecs=\"avc1.640028\"")], player: document.querySelector("#movie_player,.bpx-player-container")?.innerText.replace(/\s+/g, " ").slice(0, 300) }), 5000); }, 9000)' \
-          LEEGUI_TEST_JS='for (let i = 0; i < 250 && !document.title.startsWith("S:"); i++) await leeguiSleep(100); leeguiTestDone(document.title)' sh -c 'for u in "https://www.youtube.com/watch?v=aqz-KE-bpKQ" "https://www.youtube.com/watch?v=jNQXAC9IVRw" "https://www.bilibili.com/video/BV1xx411c7mD"; do ./build/leebrowser "$u" 2>/dev/null; done'
+          LEEGUI_TEST_VIEW_JS='setTimeout(() => { const p = window.ytInitialPlayerResponse; document.title = "S:" + JSON.stringify({ status: p?.playabilityStatus?.status, reason: p?.playabilityStatus?.reason, streams: !!p?.streamingData, app: !!document.querySelector("ytd-watch-flexy"), player: !!document.querySelector("#movie_player"), errors: window.errs }); }, 12000)' \
+          LEEGUI_TEST_JS='for (let i = 0; i < 250 && !document.title.startsWith("S:"); i++) await leeguiSleep(100); leeguiTestDone(document.title)' sh -c 'for u in "https://www.youtube.com/watch?v=aqz-KE-bpKQ" "https://www.youtube.com/embed/aqz-KE-bpKQ"; do ./build/leebrowser "$u" 2>/dev/null; done'
         working-directory: leebrowser
         if: always() && github.event_name == 'push'

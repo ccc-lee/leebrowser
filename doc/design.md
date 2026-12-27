@@ -228,15 +228,31 @@ def add (k : Nat) : Page Nat Unit := do
 
 在開發用的 Linux 機器上（沒有顯示卡），從打字到畫好：140 行的檔案約 10 毫秒，1000 行約 40 毫秒，5000 行約 130 毫秒。大檔案的時間大部分花在 WebView 的 `textarea`。
 
+## 開過的網站
+
+在 GitHub Actions 的 macOS 上用 `tests/sites.sh` 開，2026-12-27。只看網頁自己回報的內容（標題、文字、圖片、樣式），沒有登入、沒有長時間使用。
+
+- **正常**：中文維基百科、Google 搜尋、Google 地圖、DuckDuckGo、GitHub、Stack Overflow、MDN、OpenStreetMap、Amazon、Yahoo 奇摩、PChome 24h、PTT 網頁版、中央氣象署、中央社、聯合新聞網、自由時報、BBC 中文、百度、bilibili 首頁
+- **只看到登入頁**：知乎、Facebook
+- **被網站的機器人檢查擋住**：www.gov.tw、x.com、Reddit。GitHub 機器的網址常被擋，在自己家裡不一定會；百度有一次也要驗證碼
+@VIDEO@
+
+一定不行或少了什麼：
+
+- 下載、多個視窗或分頁。用彈出視窗登入的網站（「用 Google 登入」常是這樣）不能完成。
+- `alert` 不會出現，`confirm` 一律當作取消（`wry` 在 macOS 上沒有做這些對話框）。
+- 相機、麥克風、通知、密碼管理員、擴充功能、passkey。
+- Google 帳號等拒絕內嵌瀏覽器的登入頁。
+- 只給 Chrome 用的功能：WebKit 不等於 Chrome。
+
 ## 進度
 
 - [x] 0.1：顯示 HTML + CSS、檔案與 http(s)、連結、上一頁／下一頁
 - [x] 0.2：網頁裡的 Lee、事件、狀態、沙箱
 - [x] 0.3：計時器、鍵盤、範例、視窗測試
 - [x] 0.4：`--folder`、`apps/editor`
-- [ ] 表單用 GET 送出、書籤
-- [ ] `fetch`：網頁程式向自己的網站要資料
-- [ ] macOS 的 `sandbox-exec`，當作第二層保護
-- [ ] 目前是一個視窗一頁；分頁
+- [x] 0.5：一般網站，JavaScript 和 Lee 在同一頁
+- [ ] 分頁、下載、`alert`／`confirm`、書籤
+- [ ] macOS 的 `sandbox-exec`，當作 `leepage` 的第二層保護
 
-0.3 測試過的環境：GitHub Actions 的 macOS（`build.sh`、`lee test`、`tests/ui.sh` 的 7 個視窗測試）和 Linux 的虛擬螢幕（同樣的測試，用改過連結參數的 leegui）。https 只在 Linux 上手動開過一個純文字網址。沒有人用過的部分：長時間瀏覽真實網站、macOS 上的中文輸入法。
+視窗測試在 GitHub Actions 的 macOS 和 Linux 的虛擬螢幕上跑（Linux 用改過連結參數的 leegui）。沒有人用過的部分：長時間瀏覽真實網站、macOS 上的中文輸入法。
