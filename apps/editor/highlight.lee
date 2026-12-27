@@ -4,17 +4,19 @@
 
 structure Mode where
   lang : String
-  /-- 這種語言寫在哪一種檔案裡：`html` 的 `<script>`、`md` 的 ```。 -/
-  outer : String
+  /-- 在 HTML 的 `<script>` 或 `<style>` 裡。 -/
+  inHtml : Bool
+  /-- 在 Markdown 的 ``` 裡。 -/
+  fenced : Bool
   /-- 還沒結束的區塊註解有幾層。 -/
   depth : Nat
   /-- 還沒結束的字串（引號）或 HTML 標籤（標籤名）。 -/
   open' : String
   deriving BEq
 
-instance : Inhabited Mode := ⟨⟨"", "", 0, ""⟩⟩
+instance : Inhabited Mode := ⟨⟨"", false, false, 0, ""⟩⟩
 
-def Mode.start (lang : String) : Mode := ⟨lang, "", 0, ""⟩
+def Mode.start (lang : String) : Mode := ⟨lang, false, false, 0, ""⟩
 
 structure Lang where
   line : String := ""
@@ -106,7 +108,7 @@ partial def code (l : Lang) (m : Mode) (cs : List Char) (prev acc : String) : St
   match cs with
   | [] => (acc, m)
   | c :: rest =>
-    if m.outer == "html" && c == '<' && (rest.take 2 == ['/', 's']) then markup (Mode.start "html") cs acc
+    if m.inHtml && c == '<' && (rest.take 2 == ['/', 's']) then markup { Mode.start "html" with fenced := m.fenced } cs acc
     else if begins cs l.line then (put acc "c" cs, m)
     else if begins cs l.left then
       let (s, depth, after) := comment l (cs.drop l.left.length) l.left.data.reverse 1
@@ -159,7 +161,7 @@ partial def markup (m : Mode) (cs : List Char) (acc : String) : String × Mode :
         else if m.open' == "script lee" then "lee" else ""
       let acc := put acc "k" ['>']
       if inner.isEmpty then markup { m with open' := "" } rest acc
-      else code (Lang.named inner) ⟨inner, "html", 0, ""⟩ rest "" acc
+      else code (Lang.named inner) ⟨inner, true, m.fenced, 0, ""⟩ rest "" acc
     else if c == '"' || c == '\'' then
       let (s, _, after) := quoted c rest [c]
       let s := s.reverse
@@ -184,10 +186,10 @@ partial def inline (cs : List Char) (acc : String) : String :=
 def paint (m : Mode) (line : String) : String × Mode :=
   let cs := line.data
   let l := Lang.named m.lang
-  if m.outer == "md" && line.trimLeft.startsWith "```" then (put "" "k" cs, Mode.start "md")
+  if m.fenced && line.trimLeft.startsWith "```" then (put "" "k" cs, Mode.start "md")
   else if m.lang == "md" then
     if line.trimLeft.startsWith "```" then
-      (put "" "k" cs, ⟨langOf (line.trimLeft.drop 3).trim, "md", 0, ""⟩)
+      (put "" "k" cs, ⟨langOf (line.trimLeft.drop 3).trim, false, true, 0, ""⟩)
     else if line.startsWith "#" then (put "" "k" cs, m)
     else (inline cs "", m)
   else if m.lang == "text" then (escapeTo "" cs, m)

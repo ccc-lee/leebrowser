@@ -24,7 +24,7 @@ def newToken : IO String := do
 def name (token : String) : String := "window[" ++ GUI.jsString ("lee_" ++ token) ++ "]"
 
 /-- What the changes of `change` are written with. -/
-def names : String := "page, body, fire, htmlRows, lineRows, edit, select, reveal, setAttr, removeAttr, emit"
+def names : String := "page, body, fire, htmlRows, lineRows, edit, select, reveal, setAttr, removeAttr, emit, answered"
 
 /-- What a page with a Lee program gets, around `pageScript`. In a page without JavaScript, `on…` is Lee, as in the
 pages that the shell draws; in one with both it is JavaScript, and Lee is `lee-on…`. -/
@@ -34,7 +34,7 @@ const scripts = [...document.querySelectorAll('script')], isLee = s => /^text\\/
 if (!scripts.some(isLee) || " ++ name token ++ ") return;
 const page = document, body = () => document.body, elsewhere = null, mac = /Mac/.test(navigator.platform);
 const sent = new Map(), touched = new Set(), asked = new Map(), jump = () => {};
-let timer = 0, waiting = false, count = 0;
+let timer = 0, waiting = false, number = 0, last = 0;
 // Messages of a page from a file do not get through `ipc` (see leegui's `viewOpen`).
 const post = location.protocol !== 'file:' ? s => window.ipc.postMessage(s) : s => {
   const f = document.createElement('iframe');
@@ -42,9 +42,11 @@ const post = location.protocol !== 'file:' ? s => window.ipc.postMessage(s) : s 
   document.documentElement.append(f); setTimeout(() => f.remove(), 1000);
 };
 const leeCall = (cmd, arg) => new Promise(done => {
-  asked.set(String(++count), done);
-  post([" ++ GUI.jsString token ++ ", count, cmd, arg].join('\\t'));
+  asked.set(String(++last), done);
+  post([" ++ GUI.jsString token ++ ", last, cmd, arg].join('\\t'));
 });
+let line = Promise.resolve();
+const tell = (cmd, arg) => line = line.then(() => leeCall(cmd, arg));
 const done = (n, text) => { asked.get(n)?.(text); asked.delete(n); };
 Object.defineProperty(window, " ++ GUI.jsString ("lee_" ++ token) ++ ", { value: { done, " ++ names ++ " } });
 " ++ pageScript ++ "
@@ -62,18 +64,19 @@ const programs = await Promise.all(scripts.filter(isLee).map(s => !s.src ? s.tex
   fetch(s.src).then(r => r.ok ? r.text() : Promise.reject(r.status)).catch(e => { console.error('lee: ' + s.src, e); return ''; })));
 const handlers = (await leeCall('program', [programs.length, ...programs.map(clean), ...codes.map(clean)].join('\\x1f'))).split('\\x1f');
 // Handlers turn into their number, also those that JavaScript adds later (the name of a definition).
-const number = el => { for (const a of lee) {
+const numbered = el => { for (const a of lee) {
   const n = el.hasAttribute(a) ? handlers.indexOf(el.getAttribute(a).trim()) : -1;
   if (n >= 0) el.dataset[a.slice(4)] = n; else if (el.hasAttribute(a)) console.warn('lee: no such handler: ' + el.getAttribute(a));
 } };
-within(document).forEach(number);
-new MutationObserver(ms => { for (const m of ms) if (m.type === 'attributes') number(m.target); else m.addedNodes.forEach(n => within(n).forEach(number)); })
+within(document).forEach(numbered);
+new MutationObserver(ms => { for (const m of ms) if (m.type === 'attributes') numbered(m.target); else m.addedNodes.forEach(n => within(n).forEach(numbered)); })
   .observe(document, { subtree: true, childList: true, attributeFilter: lee });
 // From JavaScript: `await lee('add', 'the value')`.
 window.lee = async (name, value = '') => {
   const n = handlers.indexOf(name);
   if (n < 0) throw new Error('lee: no such handler: ' + name);
-  await leeCall('event', [n, '', clean(String(value)), '', '', '', ...selection(), ...changed()].join('\\x1f'));
+  fired++;
+  await tell('event', [number, n, '', clean(String(value)), '', '', '', ...selection(), ...changed()].join('\\x1f'));
 };
 begin();
 document.dispatchEvent(new Event('leeready'));

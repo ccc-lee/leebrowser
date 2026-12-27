@@ -32,7 +32,7 @@ def dropTags : List String := "head script style title template noscript iframe 
 /-- Attributes allowed on every tag; `href`, `src` and `style` are checked by the browser. -/
 def attrNames : List String :=
   ("id class title lang dir hidden style href src alt width height type value data-value placeholder checked min max " ++
-   "step disabled readonly maxlength rows cols for colspan rowspan start open selected tick keys").words
+   "step disabled readonly maxlength rows cols for colspan rowspan start open selected tick keys spellcheck autocorrect autocapitalize").words
 
 def inputTypes : List String := "text number checkbox radio range color date time search email url".words
 
