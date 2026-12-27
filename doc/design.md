@@ -235,7 +235,7 @@ def add (k : Nat) : Page Nat Unit := do
 - **正常**：中文維基百科、Google 搜尋、Google 地圖、DuckDuckGo、GitHub、Stack Overflow、MDN、OpenStreetMap、Amazon、Yahoo 奇摩、PChome 24h、PTT 網頁版、中央氣象署、中央社、聯合新聞網、自由時報、BBC 中文、百度、bilibili 首頁
 - **只看到登入頁**：知乎、Facebook
 - **被網站的機器人檢查擋住**：www.gov.tw、x.com、Reddit。GitHub 機器的網址常被擋，在自己家裡不一定會；百度有一次也要驗證碼
-@VIDEO@
+- **YouTube**：影片頁開得起來，但影片在測試機器上不播，YouTube 要求先登入證明不是機器人。Amazon 首頁的影片能播
 
 一定不行或少了什麼：
 
