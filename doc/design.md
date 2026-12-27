@@ -112,3 +112,5 @@ def add (k : Nat) : Page Nat Unit := do
 - [ ] `fetch`：網頁程式向自己的網站要資料
 - [ ] macOS 的 `sandbox-exec`，當作第二層保護
 - [ ] 目前是一個視窗一頁；分頁
+
+0.3 測試過的環境：GitHub Actions 的 macOS（`build.sh`、`lee test`、`tests/ui.sh` 的 7 個視窗測試）和 Linux 的虛擬螢幕（同樣的測試，用改過連結參數的 leegui）。https 只在 Linux 上手動開過一個純文字網址。沒有人用過的部分：長時間瀏覽真實網站、macOS 上的中文輸入法。
