@@ -146,7 +146,9 @@ function lineRows(id, start, count, text) {
 let quiet = false;
 const count = s => s.split('\\n').length;
 function edit(id, line, col, old, text) {
-  const el = page.getElementById(id), at = offset(el.value, line, col), end = at + old.length;
+  const el = page.getElementById(id);
+  if (!el) return;
+  const at = offset(el.value, line, col), end = at + old.length;
   if (!el.value.startsWith(old, at)) return;
   const move = p => p < at ? p : p >= end ? p + text.length - old.length : Math.min(p, at + text.length);
   const a = move(el.selectionStart), b = move(el.selectionEnd);
