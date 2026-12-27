@@ -18,7 +18,7 @@ def add (k : Nat) : Page Nat Unit := do
 </script>
 ```
 
-網頁的程式先經過型別檢查（有定理的話也檢查證明）才執行。它是純函數，把事件變成一串對網頁的變更，碰不到檔案、行程和網路。
+網頁的程式先經過型別檢查（有定理的話也檢查證明）才執行。它是純函數，把事件變成一串對網頁的變更，碰不到檔案、行程和網路。只有你啟動時給了資料夾的那一頁，可以讀寫那個資料夾。
 
 ## 建置與執行（macOS）
 
@@ -35,6 +35,21 @@ sh build.sh                                # leegui 的原生函式庫、網頁�
 
 要在這個目錄執行（或把 `LEEPAGE` 設成 `native/target/release/leepage` 的路徑）。
 也可以用 `lee run -- examples/snake.html`，但每次會先檢查 Lee 的函式庫，要等幾秒。
+
+## 編輯器
+
+`apps/editor` 是用 HTML、CSS 和 Lee 寫的編輯器，樣子像 Visual Studio Code。後面的 `--folder` 是它可以讀寫的資料夾：
+
+```sh
+./build/leebrowser --folder ~/我的專案 apps/editor/index.html
+```
+
+- 檔案總管、分頁、行號、語法上色（Lee、Lean、HTML、CSS、Markdown、Rust、JavaScript、Python、C 等）
+- ⌘P 找檔案，⌘⇧P 找命令，⌃G 到第幾行，⌘⇧O 到定義
+- ⌘F 尋找和取代，⌘⇧F 搜尋整個資料夾
+- ⌘/ 註解，⌥↑ ⌥↓ 移動一行，⌥⇧↓ 複製，Tab 縮排，換行時自動縮排
+
+沒存檔的內容會留在資料夾裡的 `.editor-drafts/`，下次打開時接回來。
 
 ## 測試
 

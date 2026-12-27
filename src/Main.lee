@@ -14,6 +14,8 @@ window (`Shell`), which draws them. -/
 /-- What is open now. -/
 structure Tab where
   url : Url := default
+  /-- Counts the pages: an event that was still on its way from the page before is not for this one. -/
+  number : Nat := 0
   handlers : List String := []
   script : Option Net.Socket := none
   back : List Url := []
@@ -25,6 +27,9 @@ structure Tab where
   granted : Bool := false
   /-- Answers about files that wait to be handed to the page. -/
   answers : List String := []
+
+/-- How long an event may take. A page with files is one that the user trusts, and stopping it loses work. -/
+def Tab.seconds (t : Tab) : Nat := if t.granted then 60 else 3
 
 /-! ## The window's page: a tool bar and the place where pages are drawn -/
 
@@ -46,9 +51,12 @@ html,body{height:100%;margin:0} body{display:flex;flex-direction:column;font:14p
 " ++ GUI.leeCallScript ++ "
 const $ = id => document.getElementById(id), page = $('page').attachShadow({ mode: 'open' });
 const mac = /Mac/.test(navigator.platform), sent = new Map(), touched = new Set();
-let timer = 0, waiting = false;
-function show(title, url, css, html, folder, back, forward) {
-  clearInterval(timer); sent.clear(); touched.clear();
+// One command after the other: sent at once, they could reach Lee in another order.
+let line = Promise.resolve();
+const tell = (cmd, arg) => line = line.then(() => leeCall(cmd, arg)).catch(() => {});
+let timer = 0, waiting = false, number = 0;
+function show(which, title, url, css, html, folder, back, forward) {
+  number = which; clearInterval(timer); sent.clear(); touched.clear();
   $('folder').textContent = folder;
   document.title = title; $('address').value = url; $('note').textContent = $('page').className = '';
   $('back').disabled = !back; $('forward').disabled = !forward;
@@ -107,12 +115,16 @@ function selection() {
   if (!el?.id || el.selectionStart == null) return ['', '', '', '', ''];
   return [el.id, ...place(el.value, el.selectionStart), ...place(el.value, el.selectionEnd)];
 }
+// Lee calls `answered` for each event in turn, after the changes it asked for; the answer to `leeCall` can come before.
+let fired = 0, finished = 0, settling = 0, settled = null;
+function answered() { if (++finished >= settling) settled?.(); }
 async function fire(type, el, key = '') {
   const handler = el?.dataset['on' + type];
   if (handler === undefined) return;
+  fired++;
   const value = el.dataset.value ?? (el.id && 'value' in el ? '' : valueOf(el));
   waiting = true;
-  await leeCall('event', [handler, key, value, el.id, '', '', ...selection(), ...changed()].join('\\x1f'));
+  await tell('event', [number, handler, key, value, el.id, '', '', ...selection(), ...changed()].join('\\x1f'));
   waiting = false;
 }
 function rows(id, start, count, nodes) {
@@ -129,14 +141,25 @@ function htmlRows(id, start, count, html) {
 function lineRows(id, start, count, text) {
   rows(id, start, count, text.split('\\n').map(s => { const d = document.createElement('div'); d.textContent = s; return d; }));
 }
-// As if typed: `execCommand` is what keeps undo working.
+// As if typed: `execCommand` is what keeps undo working. Its time grows with the lines put in times the lines there are,
+// so a large change goes in directly; then `undo` has only that one change to take back.
+let quiet = false;
+const count = s => s.split('\\n').length;
 function edit(id, line, col, old, text) {
   const el = page.getElementById(id), at = offset(el.value, line, col), end = at + old.length;
   if (!el.value.startsWith(old, at)) return;
   const move = p => p < at ? p : p >= end ? p + text.length - old.length : Math.min(p, at + text.length);
   const a = move(el.selectionStart), b = move(el.selectionEnd);
+  quiet = true;
   el.focus(); el.setSelectionRange(at, end);
-  document.execCommand(text ? 'insertText' : 'delete', false, text);
+  if (count(text) * count(el.value) < 100000) document.execCommand(text ? 'insertText' : 'delete', false, text);
+  else {
+    const was = el.value;
+    el.setRangeText(text);
+    el.large = { was, now: el.value };
+  }
+  quiet = false;
+  touched.add(el); fire('input', el.closest('[data-oninput]'), 'edit');
   el.setSelectionRange(a, b); moved(el);
 }
 function select(id, line, col, line2, col2) {
@@ -177,19 +200,20 @@ function moved(el) {
 for (const type of ['keyup', 'mouseup', 'focusin']) page.addEventListener(type, e => moved(e.target));
 for (const type of ['click', 'input', 'change', 'submit'])
   page.addEventListener(type, e => {
+    if (quiet) return;
     if (type === 'input' || type === 'change') touched.add(e.target);
     const link = type === 'click' && e.target.closest('a[href]'), el = e.target.closest(`[data-on${type}]`);
     if (type === 'submit' || link) e.preventDefault();
     fire(type, el, e.inputType);
-    if (link) { const to = link.getAttribute('href'); if (to[0] === '#') jump(to.slice(1)); else leeCall('go', to); }
+    if (link) { const to = link.getAttribute('href'); if (to[0] === '#') jump(to.slice(1)); else tell('go', to); }
   });
 // What is typed while the page still answers a key it took waits here: after ⌘P it belongs to the box that opens.
 let held = null;
 const inner = () => page.activeElement ?? document.activeElement;
 async function take(el, name) {
   held = [];
-  await fire('keydown', el, name);
-  await new Promise(r => setTimeout(r));
+  fire('keydown', el, name);
+  await new Promise(r => { settled = r; settling = fired; });
   const late = held;
   held = null;
   for (const e of late) {
@@ -215,18 +239,29 @@ document.addEventListener('keydown', e => {
   const name = (mod ? 'Mod+' : '') + (mac && e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') +
     (e.shiftKey && (chord || key.length > 1) ? 'Shift+' : '') + key;
   // The window has one list of things to undo: when it reaches a field that is hidden by now, the focus would be lost.
-  if (/^Mod\\+(Shift\\+)?z$/.test(name)) { const was = page.activeElement; setTimeout(() => was !== page.activeElement && was?.focus(), 50); }
+  if (/^Mod\\+(Shift\\+)?z$/.test(name)) {
+    const was = page.activeElement, large = was?.large;
+    setTimeout(() => was !== page.activeElement && was?.focus(), 50);
+    if (name === 'Mod+z' && large && was.value === large.now) {
+      e.preventDefault();
+      was.value = large.was; delete was.large;
+      touched.add(was); fire('input', was.closest('[data-oninput]'), 'historyUndo');
+    }
+  }
   const takes = el => el.hasAttribute('keys') ? el.getAttribute('keys').split(' ').includes(name) : !(e.metaKey || e.ctrlKey);
   let el = at.closest?.('[data-onkeydown]') ?? page.querySelector('lee-body[data-onkeydown]');
   while (el && !takes(el)) el = el.parentElement?.closest('[data-onkeydown]');
   if (!el) return;
-  if (el.hasAttribute('keys')) { e.preventDefault(); return take(el, name); }
+  if (el.hasAttribute('keys')) {
+    e.preventDefault();
+    return held ? held.push(e) : take(el, name);
+  }
   if (/^(Arrow| $)/.test(e.key) && !/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(at.tagName)) e.preventDefault();
   fire('keydown', el, e.key);
 });
-$('bar').onsubmit = e => { e.preventDefault(); $('address').blur(); leeCall('open', $('address').value); };
-for (const b of ['back', 'forward', 'reload']) $(b).onclick = () => leeCall(b);
-leeCall('start');
+$('bar').onsubmit = e => { e.preventDefault(); $('address').blur(); tell('open', $('address').value); };
+for (const b of ['back', 'forward', 'reload']) $(b).onclick = () => tell(b);
+tell('start');
 </script></body></html>"
 
 def call (f : String) (args : List String) : String :=
@@ -387,18 +422,19 @@ def load (tab : IO.Ref Tab) (u : Url) (back forward : List Url) : IO Unit := do
   let css ← sources u granted "href" sheets
   let source ← sources u granted "src" scripts
   let handlers := if scripts.isEmpty then [] else (handlersOf body ++ Script.definedIn source).eraseDups
-  let t : Tab := { url := u, handlers := handlers, script := none, back := back, forward := forward,
+  let number := (← tab.get).number + 1
+  let t : Tab := { number := number, url := u, handlers := handlers, script := none, back := back, forward := forward,
     grant := grant, granted := granted, own := ["file", "unload"].filterMap (fun e =>
       (handlers.indexOf? (Html.attr body ("on" ++ e)).trim).map (fun n => (e, toString n))) }
   tab.set t
   let html ← draw t [body]
   GUI.setTitle (title.trim ++ " - leebrowser")
-  GUI.eval ("show(" ++ ", ".intercalate ([title, toString u, Css.clean css, html].map GUI.jsString) ++
+  GUI.eval (s!"show({number}, " ++ ", ".intercalate ([title, toString u, Css.clean css, html].map GUI.jsString) ++
     ", " ++ GUI.jsString (if granted then "📂 " ++ (grant.map (·.root)).getD "" else "") ++
     s!", {!back.isEmpty}, {!forward.isEmpty});")
   if !handlers.isEmpty then
     GUI.eval "$('page').className = 'busy';"
-    match ← Script.start source handlers with
+    match ← Script.start source handlers t.seconds with
     | .ok s =>
       tab.set { t with script := some s }
       GUI.eval "ready();"
@@ -421,7 +457,7 @@ def event (tab : IO.Ref Tab) (e : String) : IO Unit := do
   match t.script with
   | none => pure ()
   | some s =>
-    match ← Script.ask s e 5000 with
+    match ← Script.ask s e (t.seconds * 1000 + 2000) with
     | none =>
       s.close
       tab.set { t with script := none, answers := [] }
@@ -490,7 +526,10 @@ def main (args : List String) : IO Unit := do
       | u :: rest => load tab u (t.url :: t.back) rest
       | [] => pure ()
     | "reload" => load tab t.url t.back t.forward
-    | "event" => event tab arg
+    | "event" =>
+      let number := arg.takeWhile (·.isDigit)
+      if number == toString t.number then event tab (arg.drop (number.length + 1))
+      GUI.eval "answered();"
     | _ => pure ()
     return "") (nextAnswer tab)
   leave tab

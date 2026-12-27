@@ -73,8 +73,8 @@ def libPath : IO String := do
       return ((out.lines.find? (·.startsWith "home ")).map (fun l => (l.words.getD 1 "") ++ "/lib")).getD ""
     | .error _ => return ""
 
-/-- Starts the process and gives it the program: the connection, or what is wrong. -/
-def start (source : String) (handlers : List String) : IO (Except String Net.Socket) := do
+/-- Starts the process and gives it the program (`seconds`: for one event): the connection, or what is wrong. -/
+def start (source : String) (handlers : List String) (seconds : Nat) : IO (Except String Net.Socket) := do
   let bin := (← IO.getEnv "LEEPAGE").getD "native/target/release/leepage"
   if !(← IO.FS.isFile bin) then return .error s!"Lee: {bin} is missing: run `sh build.sh` first"
   match ← Net.listen "127.0.0.1" 0 with
@@ -83,7 +83,7 @@ def start (source : String) (handlers : List String) : IO (Except String Net.Soc
     let port ← l.port
     let lib ← libPath
     let _ ← IO.Process.output
-      { cmd := "sh", args := ["-c", "\"$0\" \"$1\" </dev/null >/dev/null 2>&1 &", bin, toString port],
+      { cmd := "sh", args := ["-c", "\"$0\" \"$1\" \"$2\" </dev/null >/dev/null 2>&1 &", bin, toString port, toString seconds],
         env := #[("LEE_PATH", some lib)] }
     if !(← l.readable 5000) then
       l.close
