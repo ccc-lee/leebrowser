@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>filejs</title>
+<img id="i" src="../../examples/logo.svg">
+<iframe id="f" src="both.html"></iframe>
+<script>
+addEventListener('load', async () => {
+  const read = [], attempt = async (name, f) => { try { if (await f()) read.push(name); } catch { } };
+  await attempt('fetch', async () => (await fetch('site.html')).text());
+  await attempt('xhr', () => new Promise(done => {
+    const x = new XMLHttpRequest(); x.open('GET', 'site.html'); x.onload = () => done(x.responseText); x.onerror = () => done(''); x.send(); }));
+  await attempt('frame', () => document.getElementById('f').contentDocument.body.textContent);
+  document.title = `shows: ${document.getElementById('i').naturalWidth > 0} | reads: ${read.join() || 'nothing'}`;
+});
+</script>

@@ -3,22 +3,30 @@
 English | [繁體中文](README.tw.md)
 
 A small browser written in [Lee](https://github.com/ccc-lee/lee) on [leegui](https://github.com/ccc-lee/leegui).
-Pages are **HTML + CSS + Lee**: a minimal subset of today's HTML and CSS, and Lee where other browsers have JavaScript.
+Pages can be programmed in **JavaScript and Lee**, also both on one page, and ordinary websites work.
+
+- **Websites** go to the system's WebView as they are, in a view of their own that has no way to the browser itself.
+- **Lee pages**, files without JavaScript, are parsed and drawn by Lee: a minimal subset of HTML and CSS.
 
 ```html
 <p id="n">0</p>
-<button onclick="add 1">+1</button>
+<button lee-onclick="bump 1">Lee: +1</button>
+<button onclick="lee('add', 1)">JavaScript calls Lee</button>
 
 <script type="text/lee">
 def init : Nat := 0
 
-def add (k : Nat) : Page Nat Unit := do
+def bump (k : Nat) : Page Nat Unit := do
   modify (· + k)
   setText "n" (toString (← get))
+  emit "count" (toString (← get))   -- an event for JavaScript
+def add : Page Nat Unit := do bump ((← value).toNat?.getD 1)
 </script>
 ```
 
-A page's program is type checked (its theorems too) before it runs, and it is a pure function from an event to a list
+In a page without JavaScript, plain `onclick="bump 1"` is Lee.
+
+A page's Lee program is type checked (its theorems too) before it runs, and it is a pure function from an event to a list
 of changes: it cannot reach files, processes or the network.
 
 ## Build and run (macOS)
@@ -31,7 +39,9 @@ git clone https://github.com/ccc-lee/leebrowser
 cd leebrowser
 sh build.sh                                # leegui's native library, the page runner, build/leebrowser
 ./build/leebrowser                         # examples/index.html
-./build/leebrowser examples/snake.html     # a file, or an address: ./build/leebrowser example.com
+./build/leebrowser examples/snake.html     # a Lee page
+./build/leebrowser examples/both.html      # JavaScript and Lee on one page
+./build/leebrowser zh.wikipedia.org        # a website
 ```
 
 Run it from this directory (or set `LEEPAGE` to the path of `native/target/release/leepage`).

@@ -1,0 +1,9 @@
+<!doctype html>
+<title>granted</title>
+<body onload="start" onfile="got">
+<p id="out"></p>
+<script>window.owned = 'script'; fetch('http://127.0.0.1:8731/leak');</script>
+<script type="text/lee">
+def start : Page Unit Unit := readFile "a.txt"
+def got : Page Unit Unit := do setText "out" (← value)
+</script>

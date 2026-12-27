@@ -26,7 +26,7 @@ jobs:
       - run: sh tests/ui.sh
         working-directory: leebrowser
       - run: |
-          sh tests/sites.sh /tmp/sites https://zh.wikipedia.org/wiki/臺灣 https://www.google.com/search?q=lee https://duckduckgo.com/?q=webkit https://github.com/ccc-lee/lee https://www.youtube.com/watch?v=aqz-KE-bpKQ https://tw.yahoo.com https://24h.pchome.com.tw https://www.ptt.cc/bbs/index.html https://www.cwa.gov.tw https://www.gov.tw https://www.cna.com.tw https://udn.com/news/index https://www.bbc.com/zhongwen/trad
+          sh tests/sites.sh /tmp/sites https://www.bilibili.com https://www.baidu.com/s?wd=webkit https://www.zhihu.com https://www.amazon.com https://www.openstreetmap.org/#map=13/25.04/121.52 https://stackoverflow.com/questions https://developer.mozilla.org/zh-TW/docs/Web https://x.com/github https://www.facebook.com https://www.reddit.com https://www.google.com/maps https://news.ltn.com.tw https://www.ptt.cc/bbs/movie/index.html https://test-videos.co.uk/bigbuckbunny/webm-vp9 http://neverssl.com
         working-directory: leebrowser
         if: always() && github.event_name == 'push'
       - uses: actions/upload-artifact@v4

@@ -35,9 +35,15 @@ if (!scripts.some(isLee) || " ++ name token ++ ") return;
 const page = document, body = () => document.body, elsewhere = null, mac = /Mac/.test(navigator.platform);
 const sent = new Map(), touched = new Set(), asked = new Map(), jump = () => {};
 let timer = 0, waiting = false, count = 0;
+// Messages of a page from a file do not get through `ipc` (see leegui's `viewOpen`).
+const post = location.protocol !== 'file:' ? s => window.ipc.postMessage(s) : s => {
+  const f = document.createElement('iframe');
+  f.hidden = true; f.src = 'leegui-message:' + encodeURIComponent(s);
+  document.documentElement.append(f); setTimeout(() => f.remove(), 1000);
+};
 const leeCall = (cmd, arg) => new Promise(done => {
   asked.set(String(++count), done);
-  window.ipc.postMessage([" ++ GUI.jsString token ++ ", count, cmd, arg].join('\\t'));
+  post([" ++ GUI.jsString token ++ ", count, cmd, arg].join('\\t'));
 });
 const done = (n, text) => { asked.get(n)?.(text); asked.delete(n); };
 Object.defineProperty(window, " ++ GUI.jsString ("lee_" ++ token) ++ ", { value: { done, " ++ names ++ " } });
