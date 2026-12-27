@@ -1,0 +1,244 @@
+/-! # Html: the HTML subset
+
+`Html.parse` turns text into a tree, `Html.render` writes a tree as clean HTML: only the tags and attributes
+listed here come out, everything else (`script`, `iframe`, `style=` tricks, unknown attributes) is gone. -/
+
+inductive Node where
+  | text (s : String)
+  | elem (tag : String) (attrs : List (String × String)) (kids : List Node)
+
+instance : Inhabited Node := ⟨.text ""⟩
+
+namespace Html
+
+/-! ## The subset -/
+
+/-- The tags that are shown. Of any other tag only the content is. -/
+def tags : List String :=
+  ("body header nav main section article aside footer h1 h2 h3 h4 h5 h6 p div hr pre blockquote ol ul li dl dt dd " ++
+   "figure figcaption a em strong small code kbd samp sub sup mark span br b i u s q cite time abbr img " ++
+   "table caption thead tbody tfoot tr th td form label input button select option textarea fieldset legend " ++
+   "progress meter output details summary").words
+
+/-- Tags without content. -/
+def voidTags : List String := "br hr img input meta link base col wbr source track area embed".words
+
+/-- Tags whose content is text up to their end tag. -/
+def rawTags : List String := "script style title textarea".words
+
+/-- Tags dropped with everything inside. -/
+def dropTags : List String := "head script style title template noscript iframe object svg math canvas audio video".words
+
+/-- Attributes allowed on every tag; `href`, `src` and `style` are checked by the browser. -/
+def attrNames : List String :=
+  ("id class title lang dir hidden style href src alt width height type value data-value placeholder checked min max " ++
+   "step disabled readonly maxlength rows cols for colspan rowspan start open selected tick").words
+
+def inputTypes : List String := "text number checkbox radio range color date time search email url".words
+
+/-- The events a page can handle, as `onclick="…"` and so on. -/
+def events : List String := "click input change submit keydown load tick".words
+
+/-! ## Entities -/
+
+def named : List (String × String) :=
+  [("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", "\u{a0}"), ("copy", "©"),
+   ("times", "×"), ("middot", "·"), ("hellip", "…"), ("ndash", "–"), ("mdash", "—"), ("larr", "←"), ("rarr", "→")]
+
+def digit (c : Char) : Nat :=
+  if c.isDigit then c.toNat - 48 else if c.isAlpha then c.toLower.toNat - 87 else 99
+
+/-- `#39`, `#x27` or a name, without `&` and `;`. -/
+def entity (s : String) : Option String :=
+  let num (base : Nat) (ds : List Char) : Option String :=
+    let n := ds.foldl (fun a c => a * base + digit c) 0
+    if ds.isEmpty || ds.length > 7 || ds.any (fun c => digit c ≥ base) || n == 0 || n > 0x10FFFF
+        || (0xD800 ≤ n && n ≤ 0xDFFF) then none
+    else some (String.singleton (Char.ofNat n))
+  match s.data with
+  | '#' :: 'x' :: ds => num 16 ds
+  | '#' :: ds => num 10 ds
+  | _ => named.lookup s
+
+def unescape (s : String) : String :=
+  match s.splitOn "&" with
+  | [] => ""
+  | first :: rest => first ++ String.join (rest.map (fun part =>
+      let name := part.takeWhile (fun c => c.isAlphanum || c == '#')
+      match entity name with
+      | some c =>
+        let r := part.drop name.length
+        c ++ (if r.startsWith ";" then r.drop 1 else r)
+      | none => "&" ++ part))
+
+def escape (s : String) : String :=
+  s.replace "&" "&amp;" |>.replace "<" "&lt;" |>.replace ">" "&gt;" |>.replace "\"" "&quot;"
+
+/-! ## Tokens -/
+
+inductive Token where
+  | text (s : String)
+  | start (tag : String) (attrs : List (String × String)) (closed : Bool)
+  | stop (tag : String)
+
+def nameChar (c : Char) : Bool := !(c.isWhitespace || c == '=' || c == '>' || c == '/' || c == '"' || c == '\'')
+
+/-- The attributes from here to `>`: the attributes, whether `/>` ended them, and the rest. -/
+partial def attrs (cs : List Char) (acc : List (String × String)) (closed : Bool) :
+    List (String × String) × Bool × List Char :=
+  match cs with
+  | [] => (acc.reverse, closed, [])
+  | '>' :: rest => (acc.reverse, closed, rest)
+  | '/' :: rest => attrs rest acc true
+  | c :: rest =>
+    if !nameChar c then attrs rest acc closed else
+    let (name, after) := cs.span nameChar
+    let name := (String.mk name).toLower
+    let add (v : List Char) := if (acc.lookup name).isSome then acc else (name, unescape (String.mk v)) :: acc
+    match after.dropWhile (·.isWhitespace) with
+    | '=' :: r =>
+      match r.dropWhile (·.isWhitespace) with
+      | q :: r' =>
+        if q == '"' || q == '\'' then
+          let (v, r'') := r'.span (· != q)
+          attrs (r''.drop 1) (add v) false
+        else
+          let (v, r'') := (q :: r').span (fun c => !(c.isWhitespace || c == '>'))
+          attrs r'' (add v) false
+      | [] => (acc.reverse, false, [])
+    | _ => attrs after (add []) false
+
+/-- Splits before the first `pat` (lower case, matched in any case): what is before, and the rest from it. -/
+partial def upTo (pat : List Char) (cs acc : List Char) : List Char × List Char :=
+  if cs.isEmpty || (cs.take pat.length).map (·.toLower) == pat then (acc.reverse, cs)
+  else upTo pat (cs.drop 1) (cs.headD ' ' :: acc)
+
+partial def tokens (cs : List Char) (acc : List Token) : List Token :=
+  match cs with
+  | [] => acc.reverse
+  | '<' :: '!' :: '-' :: '-' :: rest => tokens ((upTo ['-', '-', '>'] rest []).2.drop 3) acc
+  | '<' :: '/' :: rest =>
+    let (name, r) := rest.span (· != '>')
+    tokens (r.drop 1) (.stop (String.mk name).toLower.trim :: acc)
+  | '<' :: c :: rest =>
+    if c.isAlpha then
+      let (name, r) := (c :: rest).span nameChar
+      let tag := (String.mk name).toLower
+      let (ats, closed, r) := attrs r [] false
+      let acc := .start tag ats closed :: acc
+      if rawTags.contains tag then
+        let (body, r) := upTo ("</" ++ tag).data r []
+        let s := String.mk body
+        tokens r (.text (if tag == "title" || tag == "textarea" then unescape s else s) :: acc)
+      else tokens r acc
+    else if c == '!' || c == '?' then tokens ((rest.dropWhile (· != '>')).drop 1) acc
+    else tokens (c :: rest) (.text "<" :: acc)
+  | _ =>
+    let (t, r) := cs.span (· != '<')
+    if t.isEmpty then tokens r acc else tokens r (.text (unescape (String.mk t)) :: acc)
+
+/-! ## The tree -/
+
+/-- The open tags that a start tag ends (`<li>` ends an open `<li>`): which, and where to stop looking. -/
+def ends (tag : String) : List String × List String :=
+  if tag == "li" then (["li"], ["ul", "ol"])
+  else if tag == "dt" || tag == "dd" then (["dt", "dd"], ["dl"])
+  else if tag == "option" then (["option"], ["select"])
+  else if tag == "td" || tag == "th" then (["td", "th"], ["tr", "table"])
+  else if tag == "tr" then (["tr"], ["table"])
+  else if tag == "tbody" || tag == "tfoot" then (["thead", "tbody"], ["table"])
+  else if tag == "body" then (["head"], [])
+  else if ("header nav main section article aside footer h1 h2 h3 h4 h5 h6 p div hr pre blockquote ol ul dl " ++
+           "figure table form fieldset details").words.contains tag then (["p"], ["button", "td", "li"])
+  else ([], [])
+
+/-- An open element: tag, attributes, children so far (latest first). -/
+abbrev Open := String × List (String × String) × List Node
+
+def addTo (n : Node) (stack : List Open) : List Open :=
+  match stack with
+  | (t, a, ks) :: up => (t, a, n :: ks) :: up
+  | [] => []
+
+/-- Closes the innermost element. -/
+def pop (stack : List Open) : List Open :=
+  match stack with
+  | (t, a, ks) :: up => if up.isEmpty then stack else addTo (.elem t a ks.reverse) up
+  | [] => []
+
+/-- Closes up to and with the innermost of `names`, if one is open below none of `limit`. -/
+def close (names limit : List String) (stack : List Open) : List Open :=
+  match (stack.map (·.1)).findIdx? (fun t => names.contains t || limit.contains t) with
+  | some i =>
+    if limit.contains ((stack.map (·.1)).getD i "") then stack
+    else (List.range (i + 1)).foldl (fun s _ => pop s) stack
+  | none => stack
+
+def build (stack : List Open) (t : Token) : List Open :=
+  match t with
+  | .text s => addTo (.text s) stack
+  | .stop tag => close [tag] [] stack
+  | .start tag ats closed =>
+    let (names, limit) := ends tag
+    let stack := close names limit stack
+    if voidTags.contains tag || closed && !(tags.contains tag || rawTags.contains tag) then
+      addTo (.elem tag ats []) stack
+    else if stack.length > 512 then stack  -- as deep as pages go; the content stays
+    else (tag, ats, []) :: stack
+
+/-- The top-level nodes of a document or a piece of one. -/
+def parse (s : String) : List Node :=
+  let stack := (tokens s.data []).foldl build [("", [], [])]
+  match (List.range stack.length).foldl (fun s _ => pop s) stack with
+  | (_, _, ks) :: _ => ks.reverse
+  | [] => []
+
+/-- Every element with this tag, in document order. -/
+partial def find (tag : String) (ns : List Node) : List Node :=
+  ns.flatMap (fun n => match n with
+    | .text _ => []
+    | .elem t _ ks => (if t == tag then [n] else []) ++ find tag ks)
+
+partial def innerText (n : Node) : String :=
+  match n with
+  | .text s => s
+  | .elem _ _ ks => String.join (ks.map innerText)
+
+def attr (n : Node) (name : String) : String :=
+  match n with
+  | .elem _ as _ => (as.lookup name).getD ""
+  | .text _ => ""
+
+/-! ## Output -/
+
+/-- What the browser does with attributes that need more than the list: the new value, or `none` to drop it. -/
+abbrev Check := String → String → Option String
+
+def renderAttr (check : Check) (a : String × String) : String :=
+  let (name, v) := a
+  if name.startsWith "on" then
+    if events.contains (name.drop 2) then
+      match check name v with
+      | some v => s!" data-{name}=\"{escape v}\""
+      | none => ""
+    else ""
+  else if !attrNames.contains name then ""
+  else match check name v with
+    | some v => s!" {name}=\"{escape v}\""
+    | none => ""
+
+partial def render (check : Check) (n : Node) : String :=
+  match n with
+  | .text s => escape s
+  | .elem tag ats ks =>
+    if dropTags.contains tag then "" else
+    let inner := String.join (ks.map (render check))
+    if !tags.contains tag then inner else
+    let known := tag != "input" || inputTypes.contains ((ats.lookup "type").getD "text")
+    let ats := ats.filter (fun a => known || a.1 != "type")
+    -- `body` becomes an element of its own, since the page is drawn inside the browser's document.
+    let name := if tag == "body" then "lee-body" else tag
+    let open' := "<" ++ name ++ String.join (ats.map (renderAttr check)) ++ ">"
+    if voidTags.contains tag then open' else open' ++ inner ++ "</" ++ name ++ ">"
+
+end Html

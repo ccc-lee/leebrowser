@@ -1,0 +1,32 @@
+<!doctype html>
+<title>支援的 HTML</title>
+<link rel="stylesheet" href="style.css">
+<style>table { border-collapse: collapse } td, th { border: 1px solid var(--line); padding: .3rem .6rem }</style>
+
+<h1>支援的 HTML</h1>
+<nav><a href="#text">文字</a> <a href="#lists">清單</a> <a href="#table">表格</a> <a href="#form">表單</a> <a href="index.html">首頁</a></nav>
+
+<section id="text">
+  <h2>文字</h2>
+  <p><strong>粗</strong> <em>斜</em> <code>code</code> <kbd>Esc</kbd> <mark>標記</mark> H<sub>2</sub>O x<sup>2</sup> <s>刪除</s> 3 &lt; 4 &amp;&amp; 5 &gt; 4</p>
+  <blockquote>引用一段話</blockquote>
+  <pre>def main : IO Unit :=
+  IO.println "hello"</pre>
+</section>
+<section id="lists">
+  <h2>清單</h2>
+  <ul><li>一<li>二<ol><li>甲<li>乙</ol></ul>
+  <dl><dt>Lee<dd>依值型別的函數式語言</dl>
+  <details><summary>更多</summary><p>收起來的內容</p></details>
+</section>
+<section id="table">
+  <h2>表格</h2>
+  <table><thead><tr><th>語言<th>角色<tbody><tr><td>HTML<td>內容<tr><td>CSS<td>樣式<tr><td>Lee<td>程式</table>
+</section>
+<section id="form">
+  <h2>表單</h2>
+  <p><label>文字 <input type="text" value="abc"></label> <label><input type="checkbox" checked> 勾選</label>
+  <select><option>甲<option selected>乙</select> <input type="range"> <progress value="0.6"></progress></p>
+  <textarea rows="2" cols="40">多行文字</textarea>
+</section>
+<script>document.body.textContent = "JavaScript 不會執行"</script>

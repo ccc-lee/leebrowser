@@ -1,0 +1,32 @@
+<!doctype html>
+<title>會檢查證明的網頁</title>
+<link rel="stylesheet" href="style.css">
+
+<h1>會檢查證明的網頁</h1>
+<p>這一頁的程式附有一個定理：鏡射兩次會得到原來的串列。瀏覽器先檢查證明，再執行程式。
+把定理改錯，重新整理，程式就不會執行，視窗下方會說明原因。</p>
+<p><input id="s" value="Lee"> <button onclick="turn">鏡射</button></p>
+<p><a href="index.html">回首頁</a></p>
+
+<script type="text/lee">
+def snoc (x : Char) : List Char → List Char
+  | [] => [x]
+  | y :: ys => y :: snoc x ys
+
+def mirror : List Char → List Char
+  | [] => []
+  | x :: xs => snoc x (mirror xs)
+
+theorem mirror_snoc (x : Char) (xs : List Char) : mirror (snoc x xs) = x :: mirror xs := by
+  induction xs with
+  | nil => simp [snoc, mirror]
+  | cons y ys ih => simp [snoc, mirror, ih]
+
+theorem mirror_mirror (xs : List Char) : mirror (mirror xs) = xs := by
+  induction xs with
+  | nil => simp [mirror]
+  | cons x xs ih => simp [mirror, mirror_snoc, ih]
+
+def turn : Page Unit Unit := do
+  setValue "s" (String.mk (mirror (← field "s").data))
+</script>

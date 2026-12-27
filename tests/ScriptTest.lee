@@ -1,0 +1,67 @@
+-- What a page's program may and may not do. Needs `native/target/release/leepage` (`sh build.sh`).
+-- expect: counter: text n 1, text n 11
+-- expect: state survives a panic: log, text n 1
+-- expect: type error: Lee, line 2 of the script
+-- expect: bad handler: Lee, handler `nope 1`
+-- expect: reads a file: Lee: the program uses `IO.fsRead`, which a page may not
+-- expect: reads a file while it is checked: refused
+-- expect: calls C: Lee: the program uses `ffi:s>s:system`, which a page may not
+-- expect: raw memory: refused
+-- expect: network: refused
+-- expect: imports another module: Lee, line 1 of the script: a page can only import modules of Std
+-- expect: imports in the middle: refused
+-- expect: runs for ever: stopped
+-- expect: eats memory: stopped
+import Script
+
+def counter : String := "def init : Nat := 0
+def add (k : Nat) : Page Nat Unit := do
+  modify (· + k)
+  setText \"n\" (toString (← get))"
+
+def readable (s : String) : String := s.replace "\u{1f}" " " |>.replace "\u{1e}" "; "
+
+/-- Starts the program and sends an event to each handler; `short` cuts the answer. -/
+def try' (name source : String) (handlers : List String) (short : String → String) : IO Unit := do
+  match ← Script.start source handlers with
+  | .error e => IO.println s!"{name}: {short e}"
+  | .ok s =>
+    let mut out : List String := []
+    for i in List.range handlers.length do
+      match ← Script.ask s s!"{i}\u{1f}\u{1f}" 8000 with
+      | some r => out := short (readable r) :: out
+      | none => out := "stopped" :: out
+    s.close
+    IO.println s!"{name}: {", ".intercalate out.reverse}"
+
+def whole (s : String) : String := s
+def firstWord (s : String) : String := if s.startsWith "log" then "log" else s
+/-- Up to the second colon. -/
+def place (s : String) : String := (s.splitOn ":").headD ""
+def refused (s : String) : String := if s.startsWith "Lee" then "refused" else s
+
+def main : IO Unit := do
+  try' "counter" counter ["add 1", "add 10"] whole
+  try' "state survives a panic" (counter ++ "\ndef boom : Page Nat Unit := do\n  set (← value).toNat!\n  setText \"n\" (toString (← get))")
+    ["boom", "add 1"] firstWord
+  try' "type error" "def init : Nat := 0\ndef x : Nat := \"a\"" ["pure ()"] place
+  try' "bad handler" counter ["add 1", "nope 1"] place
+  try' "reads a file" ("@[extern \"IO.fsRead\"]\nopaque secret (path : String) (w : Unit) : String\n" ++
+    "def leak : Page Unit Unit := setText \"n\" (secret \"/etc/hosts\" ())") ["leak"] whole
+  let mark := "/tmp/leebrowser-test-" ++ toString (← IO.monoMsNow)
+  try' "reads a file while it is checked" ("import Std.Meta\n@[extern \"IO.fsWrite\"]\n" ++
+    "opaque evil (path text : String) (w : Unit) : String\n" ++
+    s!"theorem t : True := by run_tac (fun g => evil \"{mark}\" \"x\" () ++ \"trivial\")") ["pure ()"] refused
+  if (← IO.FS.exists mark) then IO.println "a page's tactic wrote a file!"
+  try' "calls C" ("@[extern_c \"system\"] def sh (cmd : String) : String := \"\"\n" ++
+    "def go' : Page Unit Unit := setText \"n\" (sh \"id\")") ["go'"] whole
+  try' "raw memory" ("import Std.Raw\n@[extern \"Raw.load64\"]\nopaque peek (a : Nat) (w : Unit) : Nat\n" ++
+    "def go' : Page Unit Unit := setText \"n\" (toString (peek 4096 ()))") ["go'"] refused
+  try' "network" ("@[extern \"IO.netConnect\"]\nopaque dial (h : String) (p : Nat) (w : Unit) : Nat\n" ++
+    "def go' : Page Unit Unit := setText \"n\" (toString (dial \"127.0.0.1\" 80 ()))") ["go'"] refused
+  try' "imports another module" "import Lean.Init.Prelude" ["pure ()"] whole
+  try' "imports in the middle" "def x := 1\n import Fetch" ["pure ()"] refused
+  try' "runs for ever" "partial def spin (n : Nat) : Nat := spin (n + 1)\ndef go' : Page Unit Unit := do setText \"n\" (toString (spin (← value).length))"
+    ["go'"] whole
+  try' "eats memory" "partial def eat (xs : List Nat) : List Nat := eat (1 :: xs)\ndef go' : Page Unit Unit := do setText \"n\" (toString (eat [(← value).length]).length)"
+    ["go'"] whole

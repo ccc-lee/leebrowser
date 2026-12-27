@@ -1,0 +1,92 @@
+import Std.Net
+
+/-! # Script: the process that runs a page's Lee program (`native/`, `leepage`)
+
+One process per page. Messages both ways are the length in bytes, a line break and the text. -/
+
+namespace Script
+
+/-- Handlers can be named by HTML that a program makes later, so every definition `def f : Page …` is one. -/
+def definedIn (source : String) : List String :=
+  source.lines.filterMap (fun l => match l.words with
+    | "def" :: name :: ":" :: "Page" :: _ => some name
+    | _ => none)
+
+/-- The whole program: the page's scripts, and its handlers as `page_step`'s list, one per line. -/
+def program (source : String) (handlers : List String) : String :=
+  let hasInit := source.lines.any (fun l => l.startsWith "def init " || l.startsWith "def init:")
+  source ++ "\ndef page_init := " ++ (if hasInit then "init" else "()") ++ "\ndef page_step := Page.step [\n  "
+    ++ ",\n  ".intercalate (handlers.map (fun h => "(" ++ " ".intercalate h.lines ++ " : Page _ Unit)")) ++ "]\n"
+
+/-- An error of `leepage`, `LINE: why`, with the place in the page's words. -/
+def explain (source : String) (handlers : List String) (e : String) : String :=
+  let n := (e.takeWhile (·.isDigit)).toNat?.getD 0
+  let why := e.dropWhile (·.isDigit)
+  let last := source.lines.length
+  if n == 0 then "Lee" ++ why
+  else if n ≤ last then s!"Lee, line {n} of the script" ++ why
+  else match handlers.get? (n - last - 3) with
+    | some h => s!"Lee, handler `{h}`" ++ why
+    | none => "Lee" ++ why
+
+def send (s : Net.Socket) (text : String) : IO Unit := do
+  let b := Utf8.encode text
+  let _ ← s.send ((Utf8.encode (toString b.size ++ "\n")).append b)
+  pure ()
+
+/-- One message; `none` when the process has ended or says nothing for `ms`. -/
+partial def receive (s : Net.Socket) (ms : Nat) (acc : Array UInt8) : IO (Option String) := do
+  let digits := acc.toList.takeWhile (· != 10)
+  let n := (Utf8.decodeLossy (Array.ofList digits)).toNat?.getD 0
+  let start := digits.length + 1
+  if acc.size ≥ start && acc.size ≥ start + n then
+    return some (Utf8.decodeLossy (acc.extract start (start + n)))
+  if !(← s.readable ms) then return none
+  match ← s.recv 65536 with
+  | .ok b => if b.size == 0 then return none else receive s ms (acc.append b)
+  | .error _ => return none
+
+def ask (s : Net.Socket) (text : String) (ms : Nat) : IO (Option String) := do
+  send s text
+  receive s ms Array.empty
+
+/-- Where `import Std.…` of a page is found: `lee run` says it in `LEE_PATH`, a built browser asks `lee`. -/
+def libPath : IO String := do
+  match ← IO.getEnv "LEE_PATH" with
+  | some p => return p
+  | none =>
+    match ← IO.Process.run { cmd := "lee", args := ["env"] } with
+    | .ok out =>
+      return ((out.lines.find? (·.startsWith "home ")).map (fun l => (l.words.getD 1 "") ++ "/lib")).getD ""
+    | .error _ => return ""
+
+/-- Starts the process and gives it the program: the connection, or what is wrong. -/
+def start (source : String) (handlers : List String) : IO (Except String Net.Socket) := do
+  let bin := (← IO.getEnv "LEEPAGE").getD "native/target/release/leepage"
+  if !(← IO.FS.isFile bin) then return .error s!"Lee: {bin} is missing: run `sh build.sh` first"
+  match ← Net.listen "127.0.0.1" 0 with
+  | .error e => return .error (toString e)
+  | .ok l =>
+    let port ← l.port
+    let lib ← libPath
+    let _ ← IO.Process.output
+      { cmd := "sh", args := ["-c", "\"$0\" \"$1\" </dev/null >/dev/null 2>&1 &", bin, toString port],
+        env := #[("LEE_PATH", some lib)] }
+    if !(← l.readable 5000) then
+      l.close
+      return .error "Lee: leepage did not start"
+    let c ← l.accept
+    l.close
+    match c with
+    | .error e => return .error (toString e)
+    | .ok (s, _) =>
+      match ← ask s (program source handlers) 25000 with
+      | some "" => return .ok s
+      | some e =>
+        s.close
+        return .error (explain source handlers e)
+      | none =>
+        s.close
+        return .error "Lee: the program was stopped while it was being checked (too long or too much memory)"
+
+end Script

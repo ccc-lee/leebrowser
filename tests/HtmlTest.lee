@@ -1,0 +1,23 @@
+-- expect: <lee-body class="x" data-onclick="0"><p>one</p><p>two &amp; 中 <b>bold</b></p><ul><li>a</li><li>b <i>c</i></li></ul></lee-body>
+-- expect: <p>3 &lt; 4 &amp;&amp; &quot;x&quot; &amp;nope;</p>
+-- expect: <img>hello <a href="x">y</a>
+-- expect: <input value="1"><input type="range">
+-- expect: <table><tr><td>1</td><td>2</td></tr><tr><td>3</td></tr></table>
+-- expect: <p title="&quot;&gt;&lt;script&gt;">ok</p>
+-- expect: <textarea id="t">&lt;b&gt;</textarea>
+-- expect: a &lt; b
+import Html
+
+def clean (s : String) : IO Unit :=
+  let check : Html.Check := fun name v => if name == "onclick" then (if v == "inc" then some "0" else none) else some v
+  IO.println (String.join ((Html.parse s).map (Html.render check)))
+
+def main : IO Unit := do
+  clean "<!doctype html><title>a</title><body class=x onclick=\"inc\" onfoo='x'><p>one<p>two &amp; &#x4e2d; <b>bold</b><ul><li>a<li>b <i>c</ul>"
+  clean "<p>3 < 4 && &quot;x&quot; &nope;"
+  clean "<script>if (a<b) {}</script><IMG onerror=alert(1) onclick='evil'><iframe src=x>no</iframe><blink>hello</blink> <a href=x ping=y>y"
+  clean "<input type=file value=1><input type=range formaction=x>"
+  clean "<table><tr><td>1<td>2<tr><td>3</table>"
+  clean "<p title='\"><script>'>ok</p></div>"
+  clean "<!-- <b> --><textarea id=t><b></textarea>"
+  IO.println (String.join (((Html.find "title" (Html.parse "<head><title>a &lt; b</title>")).map Html.innerText).map Html.escape))

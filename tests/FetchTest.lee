@@ -1,0 +1,19 @@
+-- expect: http://a.b/x/y/c.html
+-- expect: http://a.b/x/c
+-- expect: http://a.b/r/t?u#v
+-- expect: http://a.b/x/y/z.html?p
+-- expect: http://h.i/j
+-- expect: http://a.b/up
+-- expect: http://a.b/x/y/a%20b%E4%B8%AD
+-- expect: none
+-- expect: none
+-- expect: none
+-- expect: /c d.png
+import Fetch
+
+def main : IO Unit := do
+  let base := (Url.parse "http://a.b/x/y/z.html?q=1#f").getD default
+  for h in ["c.html", "../c", "/r/./s/../t?u#v", "?p", "//h.i/j", "../../../../up", " a b\n中", "javascript:alert(1)",
+            "file:///etc/passwd", "mailto:x@y"] do
+    IO.println (((Fetch.resolve base h).map toString).getD "none")
+  IO.println (((Fetch.resolve (Fetch.fileUrl "/a/b.html") "../c d.png").map Fetch.filePath).getD "none")

@@ -1,0 +1,97 @@
+import Std.Base64
+import Std.Url
+
+/-! # Fetch: addresses and what is behind them -/
+
+namespace Fetch
+
+def web (u : Url) : Bool := u.scheme == "http" || u.scheme == "https"
+
+/-- Resolves `.` and `..`. -/
+def normalize (path : String) : String :=
+  let go := (path.splitOn "/").foldl (fun (acc : List String) s =>
+    if s == ".." then (if acc.length > 1 then acc.drop 1 else acc)
+    else if s == "." then acc else s :: acc) []
+  let p := "/".intercalate go.reverse
+  if (path.endsWith "/." || path.endsWith "/.." || p == "") then p ++ "/" else p
+
+/-- An address as it goes on the wire: no control characters, spaces and other scripts percent-encoded. -/
+def clean (s : String) : String :=
+  String.join ((s.trim.data.filter (fun c => c.toNat ≥ 32 && c.toNat != 127)).map (fun c =>
+    if c == ' ' || c.toNat > 127 then Url.encode (String.singleton c) else String.singleton c))
+
+/-- A link `href` on the page `base`: http, https and file only, and a page from the web may not name a file. -/
+def resolve (base : Url) (href : String) : Option Url :=
+  let href := clean href
+  let bare := { base with query := none, fragment := none }
+  let relative : Option Url :=
+    -- parsed behind a host of its own, for the query and the fragment
+    (Url.parse ("http://x" ++ (if href.startsWith "/" then "" else "/") ++ href)).map (fun r =>
+      let path := (r.path.drop 1)
+      if href.startsWith "/" then { bare with path := normalize r.path, query := r.query, fragment := r.fragment }
+      else if path.isEmpty then { base with query := if r.query.isSome then r.query else base.query, fragment := r.fragment }
+      else
+        let dir := base.path.take (((base.path.lastIndexOf? "/").getD 0) + 1)
+        { bare with path := normalize (dir ++ path), query := r.query, fragment := r.fragment })
+  let u := if href.startsWith "//" then Url.parse (base.scheme ++ ":" ++ href) else
+    match Url.parse href with
+    | some u => some u
+    | none => relative
+  u.bind (fun u => if web u || (u.scheme == "file" && base.scheme == "file") then some u else none)
+
+def fileUrl (path : String) : Url :=
+  ⟨"file", none, "", none, normalize ("/".intercalate ((path.splitOn "/").map Url.encode)), none, none⟩
+
+def filePath (u : Url) : String := (Url.decode u.path).getD u.path
+
+/-- What was typed: a URL, a file (one that exists, or a path from `/` or `.`), or a host name. -/
+def address (s : String) : IO (Option Url) := do
+  let s := s.trim
+  if s.startsWith "http://" || s.startsWith "https://" || s.startsWith "file:/" then return Url.parse (clean s)
+  let here ← IO.currentDir
+  let path := if Path.isAbsolute s then s else Path.join here s
+  if s.startsWith "/" || s.startsWith "." || (← IO.FS.isFile path) then return some (fileUrl path)
+  if s.isEmpty || s.contains ' ' then return none
+  return Url.parse ((if s.startsWith "localhost" || s.startsWith "127." then "http://" else "https://") ++ clean s)
+
+structure Reply where
+  /-- Where it was found, after redirections. -/
+  url : Url
+  mime : String
+  text : String
+
+def mimeOf (path : String) : String :=
+  match ((Path.extension path).getD "").toLower with
+  | "html" => "text/html" | "htm" => "text/html" | "png" => "image/png" | "jpg" => "image/jpeg"
+  | "jpeg" => "image/jpeg" | "gif" => "image/gif" | "webp" => "image/webp" | "svg" => "image/svg+xml"
+  | _ => "text/plain"
+
+/-- Gets a page or a text that belongs to one. The web is read with `curl`: Lee's own TLS works in `lee run`
+only, and curl brings redirections, time limits and proxies. -/
+def get (u : Url) : IO (Except String Reply) := do
+  if u.scheme == "file" then
+    match ← IO.FS.readBinFile (filePath u) with
+    | .ok b => return .ok ⟨u, mimeOf (filePath u), Utf8.decodeLossy b⟩
+    | .error e => return .error (toString e)
+  else
+    let r ← IO.Process.output { cmd := "curl", args :=
+      ["-q", "-sSLg", "--compressed", "--proto", "=http,https", "--max-time", "20", "--max-filesize", "20000000",
+       "-A", "leebrowser", "-w", "\n%{content_type}\n%{url_effective}", "--url", toString { u with fragment := none }] }
+    match r with
+    | .error e => return .error (toString e)
+    | .ok o =>
+      if o.exitCode != 0 then return .error o.stderr.trim
+      match (o.stdout.splitOn "\n").reverse with
+      | final :: mime :: lines =>
+        let at' := (Url.parse final).getD u
+        return .ok ⟨{ at' with fragment := u.fragment }, if mime.isEmpty then "text/html" else mime,
+          "\n".intercalate lines.reverse⟩
+      | _ => return .error "curl gave no answer"
+
+/-- An image file as an address of its own: the window cannot read files. -/
+def dataUri (u : Url) : IO (Option String) := do
+  match ← IO.FS.readBinFile (filePath u) with
+  | .ok b => return some ("data:" ++ mimeOf (filePath u) ++ ";base64," ++ Base64.encode b)
+  | .error _ => return none
+
+end Fetch

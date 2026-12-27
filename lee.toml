@@ -1,0 +1,8 @@
+[package]
+name = "leebrowser"
+version = "0.1.0"
+description = "A small browser for HTML, CSS and Lee"
+main = "src/Main.lee"
+
+[dependencies]
+leegui = { path = "../leegui" }
