@@ -9,12 +9,13 @@ namespace Page
 /-- What a handler sees and leaves. -/
 structure Env (σ : Type) where
   state : σ
-  key : String
-  value : String
-  /-- The form fields that have an `id`, with their values. -/
-  fields : List (String × String)
+  /-- What the browser says about the event: key, value, the element's `id`, the path and the error of a file's
+  answer, the focused field and its selection. -/
+  event : List String
+  /-- The form fields that have an `id`: their values, and the same as lines. -/
+  fields : List (String × String × List String)
   /-- The changes to the page, latest first. -/
-  changes : List String
+  changes : List (List String)
 
 end Page
 
@@ -36,20 +37,33 @@ def modify {σ : Type} (f : σ → σ) : Page σ Unit := mk (fun e => ((), { e w
 
 /-! ## The event and the form -/
 
-/-- The key of a `keydown` event (`"Enter"`, `"ArrowUp"`, `"a"`). -/
-def key {σ : Type} : Page σ String := mk (fun e => (e.key, e))
+def about {σ : Type} (i : Nat) : Page σ String := mk (fun e => (e.event.getD i "", e))
+
+/-- The key of a `keydown` event (`"Enter"`, `"ArrowUp"`, `"a"`, `"Mod+Shift+p"`), or the kind of an `input` one. -/
+def key {σ : Type} : Page σ String := about 0
 /-- The `data-value` or the value of the element with the handler (`"true"`/`"false"` for a checkbox). -/
-def value {σ : Type} : Page σ String := mk (fun e => (e.value, e))
+def value {σ : Type} : Page σ String := about 1
+/-- The `id` of the element with the handler. -/
+def target {σ : Type} : Page σ String := about 2
 /-- The value of the form field with this `id`, `""` without one. -/
-def field {σ : Type} (id : String) : Page σ String := mk (fun e => ((e.fields.lookup id).getD "", e))
+def field {σ : Type} (id : String) : Page σ String :=
+  mk (fun e => (((e.fields.lookup id).map (·.1)).getD "", e))
+/-- The same as lines, at least one. The browser splits them, which is much faster than a program can. -/
+def lines {σ : Type} (id : String) : Page σ (List String) :=
+  mk (fun e => (((e.fields.lookup id).map (·.2)).getD [""], e))
+/-- The `id` of the text field that has the focus. -/
+def focused {σ : Type} : Page σ String := about 5
+/-- A place in a text: line and column, from 0. -/
+abbrev Place := Nat × Nat
+/-- The selection in the focused text field, as its two ends: the caret when they are the same. -/
+def selection {σ : Type} : Page σ (Place × Place) := mk (fun e =>
+  let n (i : Nat) : Nat := ((e.event.getD i "").toNat?).getD 0
+  (((n 6, n 7), (n 8, n 9)), e))
 
 /-! ## Changes to the page -/
 
-/-- The parts of a message are separated by U+001F, messages by U+001E: neither can come in a part. -/
-def part (s : String) : String := String.mk (s.data.filter (fun c => c != '\u{1f}' && c != '\u{1e}'))
-
 def change {σ : Type} (parts : List String) : Page σ Unit :=
-  mk (fun e => ((), { e with changes := "\u{1f}".intercalate (parts.map part) :: e.changes }))
+  mk (fun e => ((), { e with changes := parts :: e.changes }))
 
 def setText {σ : Type} (id text : String) : Page σ Unit := change ["text", id, text]
 /-- The content of an element as HTML, cleaned as the page itself is. Use `esc` for text from users. -/
@@ -58,6 +72,23 @@ def setAttr {σ : Type} (id name value : String) : Page σ Unit := change ["attr
 def removeAttr {σ : Type} (id name : String) : Page σ Unit := change ["unattr", id, name]
 def setValue {σ : Type} (id value : String) : Page σ Unit := change ["attr", id, "value", value]
 def focus {σ : Type} (id : String) : Page σ Unit := change ["focus", id]
+/-- Puts the elements in `html` in the place of `count` children of `id`, from number `start` on. -/
+def setRows {σ : Type} (id : String) (start count : Nat) (html : String) : Page σ Unit :=
+  change ["rows", id, toString start, toString count, html]
+/-- The same with a `div` for each line of a text. -/
+def setLines {σ : Type} (id : String) (start count : Nat) (text : String) : Page σ Unit :=
+  change ["lines", id, toString start, toString count, text]
+/-- Replaces `old`, which must stand at `at'` in the text field, as if it was typed: it can be undone, and the
+caret stays where it was in the text. Nothing happens if something else stands there by now. -/
+def edit {σ : Type} (id : String) (at' : Place) (old new : String) : Page σ Unit :=
+  change ["edit", id, toString at'.1, toString at'.2, old, new]
+/-- Gives a text field the focus, selects a part of it and shows that. -/
+def select {σ : Type} (id : String) (a b : Place) : Page σ Unit :=
+  change ["select", id, toString a.1, toString a.2, toString b.1, toString b.2]
+/-- Shows a place in a text field, without giving it the focus. -/
+def reveal {σ : Type} (id : String) (a : Place) : Page σ Unit := change ["reveal", id, toString a.1, toString a.2]
+/-- Another `tick` right after this event: long work goes in slices, so the page stays alive. -/
+def soon {σ : Type} : Page σ Unit := change ["soon"]
 /-- Opens another page. -/
 def go {σ : Type} (url : String) : Page σ Unit := change ["go", url]
 /-- A line on the terminal the browser was started from. -/
@@ -67,21 +98,45 @@ def log {σ : Type} (s : String) : Page σ Unit := change ["log", s]
 def esc (s : String) : String :=
   s.replace "&" "&amp;" |>.replace "<" "&lt;" |>.replace ">" "&gt;" |>.replace "\"" "&quot;"
 
+/-! ## Files
+
+Only for the page that the browser was started with, and only in the folder given with it (`--folder`). A path is
+relative to that folder. Nothing is answered at once: the answer is a `file` event (`<body onfile="…">`), where
+`key` is the function's name, `path` the path, `error` why it failed (`""` if it did not) and `value` or
+`valueLines` the answer. -/
+
+/-- What is in a folder (`""` for the whole one), a line for each: `d ` a folder, `f ` a file, `l ` a link. -/
+def listFolder {σ : Type} (path : String) : Page σ Unit := change ["file", "listFolder", path]
+/-- Every file below the folder, a path on each line, without hidden folders, `node_modules`, `target`, `build`. -/
+def listAll {σ : Type} : Page σ Unit := change ["file", "listAll", ""]
+/-- The lines of those files with `text` in them, as `path:line:text`. Capitals count if `text` has any. -/
+def searchFiles {σ : Type} (text : String) : Page σ Unit := change ["file", "searchFiles", text]
+def readFile {σ : Type} (path : String) : Page σ Unit := change ["file", "readFile", path]
+/-- Answers only if the file is no longer as this page last read or wrote it. -/
+def fileChanged {σ : Type} (path : String) : Page σ Unit := change ["file", "fileChanged", path]
+/-- Fails if the file is no longer as this page last read or wrote it, and for a file it never read. -/
+def writeFile {σ : Type} (path text : String) : Page σ Unit := change ["file", "writeFile", path, text]
+/-- Writes the file whatever is there. -/
+def overwriteFile {σ : Type} (path text : String) : Page σ Unit := change ["file", "overwriteFile", path, text]
+/-- Fails if there is something at `to` already. -/
+def renameFile {σ : Type} (path to : String) : Page σ Unit := change ["file", "renameFile", path, to]
+/-- Removes a file or an empty folder. -/
+def removeFile {σ : Type} (path : String) : Page σ Unit := change ["file", "removeFile", path]
+
+def path {σ : Type} : Page σ String := about 3
+def error {σ : Type} : Page σ String := about 4
+/-- `value` as lines, at least one. -/
+def valueLines {σ : Type} : Page σ (List String) := lines ""
+
 /-! ## Serving events (called by `native/`) -/
 
-def pairs : List String → List (String × String)
-  | k :: v :: rest => (k, v) :: pairs rest
-  | _ => []
-
-/-- Runs one handler: the event is `number, key, value, id₁, value₁, …`. -/
-def step {σ : Type} (handlers : List (Page σ Unit)) (s : σ) (event : String) : σ × String :=
-  match event.splitOn "\u{1f}" with
-  | n :: k :: v :: fields =>
-    match handlers.get? (n.toNat?.getD handlers.length) with
-    | some h =>
-      let e := (h.run ⟨s, k, v, pairs fields, []⟩).2
-      (e.state, "\u{1e}".intercalate e.changes.reverse)
-    | none => (s, "")
-  | _ => (s, "")
+/-- Runs one handler. -/
+def step {σ : Type} (handlers : List (Page σ Unit)) (s : σ) (n : String) (event : List String)
+    (fields : List (String × String × List String)) : σ × List (List String) :=
+  match handlers.get? (n.toNat?.getD handlers.length) with
+  | some h =>
+    let e := (h.run ⟨s, event, fields, []⟩).2
+    (e.state, e.changes.reverse)
+  | none => (s, [])
 
 end Page

@@ -19,7 +19,7 @@ def properties : List String :=
    "column-gap justify-content justify-items justify-self align-content align-items align-self place-items " ++
    "place-content grid grid-template-columns grid-template-rows grid-template-areas grid-area grid-column grid-row " ++
    "grid-auto-flow grid-auto-rows transform transition cursor user-select accent-color color-scheme " ++
-   "content object-fit columns").words
+   "content object-fit columns caret-color tab-size resize counter-reset counter-increment").words
 
 def pseudos : List String :=
   ("hover focus focus-visible focus-within active visited link checked disabled enabled empty root first-child " ++

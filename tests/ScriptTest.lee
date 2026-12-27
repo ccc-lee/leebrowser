@@ -28,7 +28,7 @@ def try' (name source : String) (handlers : List String) (short : String → Str
   | .ok s =>
     let mut out : List String := []
     for i in List.range handlers.length do
-      match ← Script.ask s s!"{i}\u{1f}\u{1f}" 8000 with
+      match ← Script.ask s (toString i ++ String.replicate 10 '\u{1f}') 8000 with
       | some r => out := short (readable r) :: out
       | none => out := "stopped" :: out
     s.close

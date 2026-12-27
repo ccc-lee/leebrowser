@@ -1,0 +1,100 @@
+-- What a page with a folder may do with files, and what it may not.
+-- expect: list: f a.txt, f big.txt, f bin, f latin.txt, l out, l outside.txt, d sub
+-- expect: all: a.txt, big.txt, bin, latin.txt, sub/b.txt
+-- expect: read: hello
+-- expect: read below: 中文
+-- expect: up: refused, this path is not allowed
+-- expect: up from below: refused, this path is not allowed
+-- expect: absolute: refused, this path is not allowed
+-- expect: the folder itself: refused, this path is not allowed
+-- expect: a link to a file outside: refused, symbolic links are not followed
+-- expect: through a link to a folder outside: refused, symbolic links are not followed
+-- expect: write through a link: refused, symbolic links are not followed
+-- expect: rename through a link: refused, symbolic links are not followed
+-- expect: rename to outside: refused, this path is not allowed
+-- expect: git's hooks: refused, this path is not allowed
+-- expect: git's hooks, spelled otherwise: refused, this path is not allowed
+-- expect: a binary file: refused, not a text file
+-- expect: not UTF-8: refused, not a text file (UTF-8)
+-- expect: a large file: refused, larger than 2 MB
+-- expect: write what was read: ok
+-- expect: write again: ok
+-- expect: unchanged: nothing
+-- expect: changed by another program: ok
+-- expect: write over that: refused, changed
+-- expect: it is still there: theirs
+-- expect: write after reading it: ok
+-- expect: write a file never read: refused, changed
+-- expect: overwrite: ok
+-- expect: new file in a new folder: ok
+-- expect: rename over a file: refused, there is something with that name already
+-- expect: rename: ok
+-- expect: write after renaming: ok
+-- expect: search: sub/b.txt:1:中文, sub/d.txt:2:有中文
+-- expect: search, any case: a.txt:1:Mine Again
+-- expect: remove a folder that is not empty: refused
+-- expect: remove: ok
+-- expect: outside: secret
+import Files
+
+def shown (r : Option (Except String String)) : String :=
+  match r with
+  | none => "nothing"
+  | some (.ok "") => "ok"
+  | some (.ok s) => ", ".intercalate (s.splitOn "\n")
+  | some (.error e) => "refused" ++ (if e.startsWith "cannot" then "" else ", " ++ e)
+
+def main : IO Unit := do
+  let top := "/tmp/leebrowser-files-" ++ toString (← IO.monoMsNow)
+  let root := top ++ "/in"
+  let _ ← IO.Process.output { cmd := "sh", args := ["-c", "mkdir -p \"$0/in/sub\" \"$0/in/.git/hooks\" \"$0/out\" && cd \"$0/in\" &&
+    printf secret > ../out/s.txt && printf hello > a.txt && printf '中文' > sub/b.txt && printf 'a\\0b' > bin &&
+    printf '\\351' > latin.txt && head -c 2000001 /dev/zero | tr '\\0' x > big.txt && ln -s ../out out && ln -s ../out/s.txt outside.txt", top] }
+  let grant ← IO.mkRef (⟨"", root, []⟩ : Files.Grant)
+  let try' (name op path arg : String) : IO Unit := do
+    let (g, r) ← Files.run (← grant.get) op path arg
+    grant.set g
+    IO.println (name ++ ": " ++ shown r)
+  let put (path s : String) : IO Unit := do
+    let _ ← IO.FS.writeFile (root ++ "/" ++ path) s
+    pure ()
+  try' "list" "listFolder" "" ""
+  try' "all" "listAll" "" ""
+  try' "read" "readFile" "a.txt" ""
+  try' "read below" "readFile" "sub/b.txt" ""
+  try' "up" "readFile" "../out/s.txt" ""
+  try' "up from below" "readFile" "sub/../../out/s.txt" ""
+  try' "absolute" "readFile" (top ++ "/out/s.txt") ""
+  try' "the folder itself" "readFile" "." ""
+  try' "a link to a file outside" "readFile" "outside.txt" ""
+  try' "through a link to a folder outside" "readFile" "out/s.txt" ""
+  try' "write through a link" "overwriteFile" "out/s.txt" "evil"
+  try' "rename through a link" "renameFile" "out/s.txt" "mine.txt"
+  try' "rename to outside" "renameFile" "a.txt" "../a.txt"
+  try' "git's hooks" "overwriteFile" ".git/hooks/pre-commit" "evil"
+  try' "git's hooks, spelled otherwise" "overwriteFile" ".G\u{200c}IT/hooks/pre-commit" "evil"
+  try' "a binary file" "readFile" "bin" ""
+  try' "not UTF-8" "readFile" "latin.txt" ""
+  try' "a large file" "readFile" "big.txt" ""
+  try' "write what was read" "writeFile" "a.txt" "mine"
+  try' "write again" "writeFile" "a.txt" "mine again"
+  try' "unchanged" "fileChanged" "a.txt" ""
+  put "a.txt" "theirs"
+  try' "changed by another program" "fileChanged" "a.txt" ""
+  try' "write over that" "writeFile" "a.txt" "mine"
+  try' "it is still there" "readFile" "a.txt" ""
+  try' "write after reading it" "writeFile" "a.txt" "Mine Again"
+  put "c.txt" "c"
+  try' "write a file never read" "writeFile" "c.txt" "mine"
+  try' "overwrite" "overwriteFile" "c.txt" "x\n有中文"
+  try' "new file in a new folder" "writeFile" "new/deep/e.txt" "e"
+  try' "rename over a file" "renameFile" "c.txt" "a.txt"
+  try' "rename" "renameFile" "c.txt" "sub/d.txt"
+  try' "write after renaming" "writeFile" "sub/d.txt" "x\n有中文"
+  try' "search" "searchFiles" "中文" ""
+  try' "search, any case" "searchFiles" "mine again" ""
+  try' "remove a folder that is not empty" "removeFile" "sub" ""
+  try' "remove" "removeFile" "sub/d.txt" ""
+  let left ← IO.readFile (top ++ "/out/s.txt")
+  let _ ← IO.FS.removeAll top
+  IO.println ("outside: " ++ left)

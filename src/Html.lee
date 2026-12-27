@@ -32,12 +32,12 @@ def dropTags : List String := "head script style title template noscript iframe 
 /-- Attributes allowed on every tag; `href`, `src` and `style` are checked by the browser. -/
 def attrNames : List String :=
   ("id class title lang dir hidden style href src alt width height type value data-value placeholder checked min max " ++
-   "step disabled readonly maxlength rows cols for colspan rowspan start open selected tick").words
+   "step disabled readonly maxlength rows cols for colspan rowspan start open selected tick keys").words
 
 def inputTypes : List String := "text number checkbox radio range color date time search email url".words
 
 /-- The events a page can handle, as `onclick="…"` and so on. -/
-def events : List String := "click input change submit keydown load tick".words
+def events : List String := "click input change select submit keydown load tick file unload".words
 
 /-! ## Entities -/
 

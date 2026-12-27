@@ -1,0 +1,850 @@
+/-! # Lee Editor：在 leebrowser 裡執行的編輯器
+
+一個檔案是一個 `Doc`。字打在 `textarea` 裡，`edited` 比出哪幾行變了，只重畫那幾行。`Doc.lines` 永遠是最後一次看到的
+內容，存檔和草稿都從它來。還沒存檔的內容每半秒寫進 `.editor-drafts/`，關掉視窗再打開就接回來。 -/
+
+structure Doc where
+  /-- 在網頁上的編號：`textarea` 是 `t3`，上色的字是 `p3`。 -/
+  n : Nat
+  path : String
+  lines : List String
+  /-- 每一行開頭的狀態，比上好色的行數多一個。 -/
+  modes : List Mode
+  /-- 第幾版，和存檔、送出存檔、寫成草稿的是第幾版。 -/
+  rev : Nat := 0
+  saved : Nat := 0
+  sent : Nat := 0
+  drafted : Nat := 0
+  crlf : Bool := false
+  indent : String := "  "
+  /-- 磁碟上的內容的雜湊值：草稿記著它是從哪個版本改的。 -/
+  base : Nat := 0
+  sentBase : Nat := 0
+  /-- 磁碟上的檔案被別的程式改過。 -/
+  clash : Bool := false
+  /-- 存好就關閉。 -/
+  closing : Bool := false
+
+/-- 選單裡的一項；`act` 是 `perform` 做的事。 -/
+structure Item where
+  label : String
+  note : String
+  act : String
+
+structure Draft where
+  path : String
+  base : Nat
+  crlf : Bool
+  lines : List String
+
+structure App where
+  docs : List Doc := []
+  active : Nat := 0
+  next : Nat := 1
+  /-- 看過的資料夾的內容，和打開的資料夾。 -/
+  folders : List (String × List String) := []
+  opened : List String := []
+  all : List String := []
+  drafts : List Draft := []
+  drafting : Bool := false
+  /-- 開好檔案後要到的那一行。 -/
+  goal : Option (String × Nat) := none
+  /-- 選單：開著嗎、在問什麼、選項、選到第幾個。 -/
+  choosing : Bool := false
+  asking : String := ""
+  items : List Item := []
+  chosen : Nat := 0
+  finding : Bool := false
+  /-- 目前找到的地方和長度。 -/
+  hit : Option (Place × Nat) := none
+  light : Bool := false
+  side : Bool := true
+  ticks : Nat := 0
+
+def init : App := {}
+
+
+
+def draftFolder : String := ".editor-drafts"
+def Doc.dirty (d : Doc) : Bool := d.rev != d.saved
+def Doc.code (d : Doc) : String := s!"t{d.n}"
+def Doc.paper (d : Doc) : String := s!"p{d.n}"
+def Doc.gutter (d : Doc) : String := s!"g{d.n}"
+def Doc.lang (d : Doc) : String := langOf ((Path.extension d.path).getD "")
+def Doc.line (d : Doc) (i : Nat) : String := d.lines.getD i ""
+def App.doc? (a : App) : Option Doc := a.docs.find? (fun d => d.n == a.active)
+
+def update (n : Nat) (f : Doc → Doc) : Page App Unit :=
+  modify (fun a => { a with docs := a.docs.map (fun d => if d.n == n then f d else d) })
+
+/-- 對目前的檔案做一件事。 -/
+def withDoc (f : Doc → Page App Unit) : Page App Unit := do
+  match (← get).doc? with
+  | some d => f d
+  | none => pure ()
+
+def note (s : String) : Page App Unit := setText "note" s
+def show' (id : String) (yes : Bool) : Page App Unit := if yes then removeAttr id "hidden" else setAttr id "hidden" ""
+
+/-- 瀏覽器說的原因，換成中文。 -/
+def because (e : String) : String :=
+  ([("this path is not allowed", "不允許這個路徑"), ("symbolic links are not followed", "不開符號連結"),
+    ("no such file", "沒有這個檔案"), ("larger than 2 MB", "超過 2 MB"), ("not a text file", "不是文字檔"),
+    ("not a text file (UTF-8)", "不是 UTF-8 的文字檔"), ("changed", "已經有這個檔案，或它被別的程式改過"),
+    ("there is something with that name already", "已經有同名的檔案"), ("this is not a file", "這不是檔案")
+    ] : List (String × String)).lookup e |>.getD e
+
+/-! ## 畫出旁邊的東西 -/
+
+def button (cls act value title label : String) : String :=
+  s!"<button class=\"{cls}\" onclick=\"{act}\" data-value=\"{esc value}\" title=\"{esc title}\">{esc label}</button>"
+
+def drawTabs : Page App Unit := do
+  let a ← get
+  setHtml "tabs" (String.join (a.docs.map (fun d =>
+    let v := toString d.n
+    let cls := if d.n == a.active then "on" else ""
+    s!"<span class=\"{cls}\">" ++ button "" "pick" v d.path (Path.fileName d.path) ++
+      button "" "closeTab" v (if d.dirty then "還沒存檔" else "關閉") (if d.dirty then "●" else "✕") ++ "</span>")))
+  show' "hello" a.docs.isEmpty
+  match a.doc? with
+  | some d =>
+    show' "clash" d.clash
+    setText "kind" ((if d.crlf then "CRLF" else "LF") ++ "　" ++ d.lang ++ "　" ++ d.path)
+  | none => do
+    show' "clash" false
+    setText "kind" ""
+    setText "place" ""
+
+partial def branch (a : App) (now folder : String) (deep : Nat) : String :=
+  let es := ((a.folders.lookup folder).getD []).filter (fun e => e != "d " ++ draftFolder)
+  let row (e : String) : String :=
+    let path := if folder.isEmpty then e.drop 2 else folder ++ "/" ++ e.drop 2
+    let line (cls act mark : String) : String :=
+      s!"<div style=\"padding-left: {deep * 12}px\">" ++ button cls act path path (mark ++ e.drop 2) ++ "</div>"
+    if e.startsWith "d " then
+      if a.opened.contains path then line "" "toggle" "▾ " ++ branch a now path (deep + 1)
+      else line "" "toggle" "▸ "
+    else if e.startsWith "l " then line "link" "" "↪ "
+    else line (if path == now then "on" else "") "openIt" "　"
+  String.join ((es.filter (·.startsWith "d ") ++ es.filter (fun e => !e.startsWith "d ")).map row)
+
+def drawTree : Page App Unit := do
+  let a ← get
+  setHtml "tree" (branch a ((a.doc?.map (·.path)).getD "") "" 0)
+
+def refresh : Page App Unit := do
+  listFolder ""
+  for f in (← get).opened do
+    listFolder f
+  listAll
+
+/-! ## 上色 -/
+
+def row (s : String) : String := "<div>" ++ s ++ "</div>"
+
+/-- 把幾行上色：HTML、和每一行之後的狀態。 -/
+def paintAll (m : Mode) (ls : List String) : String × List Mode :=
+  let r := ls.foldl (fun (acc : String × List Mode × Mode) l =>
+    let (h, m) := paint acc.2.2 l
+    (acc.1 ++ row h, m :: acc.2.1, m)) ("", [], m)
+  (r.1, r.2.1.reverse)
+
+/-- 重畫第 `i` 行；有 `mark` 的話標出那一段。 -/
+def repaint (d : Doc) (i : Nat) (mark : Option (Nat × Nat)) : Page App Unit :=
+  let l := d.line i
+  if i < d.lines.length then
+    setRows d.paper i 1 (row (match mark with
+      | some (at', len) => esc (l.take at') ++ "<mark>" ++ esc (l.extract at' (at' + len)) ++ "</mark>" ++ esc (l.drop (at' + len))
+      | none => if i + 1 < d.modes.length then (paint (d.modes.getD i (Mode.start "text")) l).1 else esc l))
+  else pure ()
+
+/-- 還沒上色的，一次畫一段，中間讓打字先做。 -/
+def paintMore : Page App Unit := withDoc (fun d => do
+  let done := d.modes.length - 1
+  if done < d.lines.length then
+    let ls := (d.lines.drop done).take 100
+    let (html, ms) := paintAll (d.modes.getLastD (Mode.start "text")) ls
+    setRows d.paper done ls.length html
+    update d.n (fun d => { d with modes := d.modes ++ ms })
+    soon)
+
+/-! ## 打開、切換、關閉 -/
+
+def unhit : Page App Unit := do
+  match (← get).hit with
+  | some ((i, _), _) =>
+    withDoc (fun d => repaint d i none)
+    modify (fun a => { a with hit := none })
+  | none => pure ()
+
+def activate (n : Nat) : Page App Unit := do
+  unhit
+  modify (fun a => { a with active := n })
+  for d in (← get).docs do
+    show' s!"e{d.n}" (d.n == n)
+  drawTabs
+  drawTree
+  withDoc (fun d => do
+    focus d.code
+    match (← get).goal with
+    | some (path, i) =>
+      if path == d.path then
+        Page.select d.code (i, 0) (i, if i == 0 then 0 else (d.line i).length)
+        modify (fun a => { a with goal := none })
+    | none => pure ())
+  soon
+
+/-- 打開 `path`，已經開著就切過去。 -/
+def visit (path : String) : Page App Unit := do
+  match (← get).docs.find? (fun d => d.path == path) with
+  | some d => activate d.n
+  | none => readFile path
+
+/-- 行尾的 `\r` 記成 `crlf`，不放進 `lines`。 -/
+def plain (ls : List String) : List String × Bool :=
+  let crlf := ls.any (·.endsWith "\r")
+  (if crlf then ls.map (fun l => if l.endsWith "\r" then l.dropRight 1 else l) else ls, crlf)
+
+/-- 這個檔案縮排用什麼：有 tab 開頭的行就用 tab。 -/
+def indentOf (lang : String) (ls : List String) : String :=
+  if ls.any (·.startsWith "\t") then "\t" else if ["py", "rs", "c"].contains lang then "    " else "  "
+
+/-- 行號：行數變了才重寫。 -/
+def number (d : Doc) (old : Nat) : Page App Unit := do
+  let n := d.lines.length
+  if n != old then setText d.gutter ("\n".intercalate ((List.range n).map (fun i => toString (i + 1))))
+
+def fill (d : Doc) (old : Nat) : Page App Unit := do
+  let text := "\n".intercalate d.lines
+  setLines d.paper 0 old text
+  setValue d.code text
+  number d old
+
+def add (path : String) (lines : List String) (crlf : Bool) (base rev : Nat) : Page App Unit := do
+  let a ← get
+  let lang := langOf ((Path.extension path).getD "")
+  let d : Doc := { n := a.next, path := path, lines := lines, modes := [Mode.start lang], crlf := crlf,
+    base := base, rev := rev, drafted := rev, indent := indentOf lang lines }
+  setRows "editors" a.docs.length 0 (s!"<div class=code id=e{d.n}><pre class=gutter id={d.gutter}></pre><pre id={d.paper}></pre><textarea id={d.code} rows=1 " ++
+    "oninput=edited onselect=moved onkeydown=indenting keys=\"Tab Shift+Tab\"></textarea></div>")
+  fill d 0
+  let goal := match a.goal with | some g => if g.1 == path then g else (path, 0) | none => (path, 0)
+  set { a with docs := a.docs ++ [d], next := a.next + 1, goal := some goal }
+  activate d.n
+
+def draftName (path : String) : String :=
+  draftFolder ++ "/" ++ (path.replace "%" "%25" |>.replace "/" "%2F")
+
+def drop (n : Nat) : Page App Unit := do
+  let a ← get
+  match a.docs.findIdx? (fun d => d.n == n) with
+  | none => pure ()
+  | some i =>
+    match a.docs.get? i with
+    | some d => if d.drafted > 0 then removeFile (draftName d.path)
+    | none => pure ()
+    setRows "editors" i 1 ""
+    let docs := a.docs.filter (fun d => d.n != n)
+    set { a with docs := docs, hit := none }
+    if a.active == n then activate (((docs.get? (i - 1)).map (·.n)).getD 0) else drawTabs
+
+/-! ## 存檔 -/
+
+def Doc.text (d : Doc) : String := (if d.crlf then "\r\n" else "\n").intercalate d.lines
+
+def save (d : Doc) (force : Bool) : Page App Unit := do
+  if d.clash && !force then note "磁碟上的檔案也改過了，請先選要用哪個版本"
+  else
+    let text := d.text
+    update d.n (fun d => { d with sent := d.rev, sentBase := text.hash })
+    if force then overwriteFile d.path text else writeFile d.path text
+
+def saveMine : Page App Unit := withDoc (fun d => save d true)
+def takeTheirs : Page App Unit := withDoc (fun d => do
+  update d.n (fun d => { d with saved := d.rev })
+  readFile d.path)
+
+/-- 把沒存檔的內容寫成草稿。第一行是原來的雜湊值和換行方式。 -/
+def keepDrafts : Page App Unit := do
+  for d in (← get).docs do
+    if d.dirty && d.drafted != d.rev then
+      if !(← get).drafting then
+        overwriteFile (draftFolder ++ "/.gitignore") "*\n"
+        modify (fun a => { a with drafting := true })
+      overwriteFile (draftName d.path) (s!"{d.base} {if d.crlf then "crlf" else "lf"}\n" ++ "\n".intercalate d.lines)
+      update d.n (fun d => { d with drafted := d.rev })
+
+def tick : Page App Unit := do
+  paintMore
+  keepDrafts
+  modify (fun a => { a with ticks := a.ticks + 1 })
+  -- 每兩秒看一次目前的檔案有沒有被別的程式改掉
+  if (← get).ticks % 4 == 0 then
+    withDoc (fun d => if !d.clash && d.sent <= d.saved then fileChanged d.path else pure ())
+
+/-! ## 打字 -/
+
+/-- 開頭有幾行一樣，和兩邊剩下的。 -/
+def sameLines : List String → List String → Nat → Nat × List String × List String
+  | x :: a, y :: b, n => if x == y then sameLines a b (n + 1) else (n, x :: a, y :: b)
+  | a, b, n => (n, a, b)
+
+/-- 最後一個不一樣的行，在第幾個後面。 -/
+def lastOther : List String → List String → Nat → Nat → Nat
+  | x :: a, y :: b, n, most => lastOther a b (n + 1) (if x == y then most else n + 1)
+  | _, _, _, most => most
+
+/-- 兩份內容從第幾行開始不同、舊的有幾行、新的有幾行。 -/
+def differ (old new : List String) : Nat × Nat × Nat :=
+  let (p, a, b) := sameLines old new 0
+  let more := b.length - a.length
+  let less := a.length - b.length
+  let k := lastOther (a.drop less) (b.drop more) 0 0
+  (p, k + less, k + more)
+
+def moved : Page App Unit := do
+  let ((l, c), (l2, c2)) ← selection
+  let chosen := if (l, c) == (l2, c2) then "" else s!"（選了 {l2 - l + 1} 行）"
+  setText "place" (s!"第 {l + 1} 行，第 {c + 1} 欄" ++ chosen)
+
+/-- 換行後照上一行縮排；上一行開了一塊就多縮一層。 -/
+def autoIndent (d : Doc) : Page App Unit := do
+  let ((l, c), _) ← selection
+  let before := d.line (l - 1)
+  let same := before.takeWhile (fun c => c == ' ' || c == '\t')
+  let t := before.trimRight
+  let more := ["{", "(", "[", ":=", "=>", " do", " where", " by", " then", "else"].any (t.endsWith ·) ||
+    d.lang == "py" && t.endsWith ":"
+  let pad := if more then same ++ d.indent else same
+  if l > 0 && c == 0 && !pad.isEmpty then edit d.code (l, 0) "" pad
+
+def edited : Page App Unit := do
+  let n := ((← target).drop 1).toNat?.getD 0
+  let new ← Page.lines (← target)
+  match (← get).docs.find? (fun d => d.n == n) with
+  | none => pure ()
+  | some d =>
+    unhit
+    let (p, gone, came) := differ d.lines new
+    let (was, count) := (d.dirty, d.lines.length)
+    let d := { d with lines := new, rev := d.rev + 1 }
+    if p + 1 > d.modes.length || came > 200 then
+      setLines d.paper p gone ("\n".intercalate ((new.drop p).take came))
+      update n (fun _ => { d with modes := d.modes.take (p + 1) })
+      soon
+    else
+      let (html, ms) := paintAll (d.modes.getD p (Mode.start "text")) ((new.drop p).take came)
+      setRows d.paper p gone html
+      let after := d.modes.drop (p + gone)
+      -- 後面的行開頭狀態沒變，就不用重畫
+      let rest := if after.head? == ((d.modes.getD p (Mode.start "text")) :: ms).getLast? then after.drop 1 else []
+      update n (fun _ => { d with modes := d.modes.take (p + 1) ++ ms ++ rest })
+      if p + came + 1 + rest.length ≤ new.length then soon
+    number d count
+    if !was then drawTabs
+    if (← key) == "insertLineBreak" then autoIndent d
+    let (at', to) ← selection
+    if came > 20 then Page.select d.code at' to
+    moved
+
+/-- 把第 `a` 到 `b` 行換成 `new`，然後選起來（只有一行就把游標移 `shift` 格）。 -/
+def rewrite (d : Doc) (a b : Nat) (new : List String) : Page App Unit := do
+  let ((l, c), (l2, c2)) ← selection
+  let old := (d.lines.drop a).take (b + 1 - a)
+  edit d.code (a, 0) ("\n".intercalate old) ("\n".intercalate new)
+  if (l, c) == (l2, c2) && new.length == 1 then
+    let (x, y) := ((new.headD "").length, (old.headD "").length)
+    let c := c + x - y
+    Page.select d.code (a, c) (a, c)
+  else Page.select d.code (a, 0) (a + new.length - 1, (new.getLastD "").length)
+
+/-- 選到的是哪幾行。 -/
+def chosenLines : Page App (Nat × Nat) := do
+  let ((l, _), (l2, c2)) ← selection
+  return (l, if l2 > l && c2 == 0 then l2 - 1 else l2)
+
+def indenting : Page App Unit := withDoc (fun d => do
+  let ((l, c), (l2, c2)) ← selection
+  let (a, b) ← chosenLines
+  let ls := (d.lines.drop a).take (b + 1 - a)
+  if (← key) == "Tab" then
+    if l == l2 then edit d.code (l, c) ((d.line l).extract c c2) d.indent
+    else rewrite d a b (ls.map (fun s => if s.isEmpty then s else d.indent ++ s))
+  else rewrite d a b (ls.map (fun s =>
+    if s.startsWith "\t" then s.drop 1
+    else s.drop (Nat.min d.indent.length (s.takeWhile (· == ' ')).length))))
+
+def toggleComment (d : Doc) : Page App Unit := do
+  let (a, b) ← chosenLines
+  let ls := (d.lines.drop a).take (b + 1 - a)
+  let mark := (Lang.named (d.modes.getD a (Mode.start d.lang)).lang).line
+  let blank (s : String) : Bool := s.trim.isEmpty
+  let spaces (s : String) : Nat := (s.takeWhile (·.isWhitespace)).length
+  if mark.isEmpty then note "這種檔案沒有單行註解"
+  else if ls.all (fun s => blank s || s.trimLeft.startsWith mark) then
+    rewrite d a b (ls.map (fun s =>
+      let r := s.trimLeft.drop mark.length
+      if blank s then s else s.take (spaces s) ++ (if r.startsWith " " then r.drop 1 else r)))
+  else
+    let least := (ls.filter (fun s => !blank s)).foldl (fun n s => Nat.min n (spaces s)) 1000
+    rewrite d a b (ls.map (fun s => if blank s then s else s.take least ++ mark ++ " " ++ s.drop least))
+
+def moveLines (d : Doc) (up copy : Bool) : Page App Unit := do
+  let ((l, c), to) ← selection
+  let (a, b) ← chosenLines
+  let ls := (d.lines.drop a).take (b + 1 - a)
+  let place (i : Nat) : Page App Unit :=
+    if (l, c) == to then Page.select d.code (i, c) (i, c) else Page.select d.code (i, 0) (i + b - a, (d.line b).length)
+  if copy then
+    edit d.code (a, 0) "" ("\n".intercalate ls ++ "\n")
+    place (if up then a else b + 1)
+  else if up && a > 0 then
+    rewrite d (a - 1) b (ls ++ [d.line (a - 1)])
+    place (a - 1)
+  else if !up && b + 1 < d.lines.length then
+    rewrite d a (b + 1) (d.line (b + 1) :: ls)
+    place (a + 1)
+
+def deleteLines (d : Doc) : Page App Unit := do
+  let (a, b) ← chosenLines
+  let ls := (d.lines.drop a).take (b + 1 - a)
+  if b + 1 < d.lines.length then edit d.code (a, 0) ("\n".intercalate ls ++ "\n") ""
+  else edit d.code (a, 0) ("\n".intercalate ls) ""
+
+/-! ## 尋找和取代 -/
+
+/-- `q` 在一行裡的每個位置。`fold`：不分大小寫（`q` 要先變成小寫）。 -/
+partial def spots (q : List Char) (fold : Bool) (cs : List Char) (i : Nat) (acc : List Nat) : List Nat :=
+  match cs with
+  | [] => acc.reverse
+  | c :: rest =>
+    let same (a b : Char) : Bool := a == (if fold then b.toLower else b)
+    if !same (q.headD ' ') c then spots q fold rest (i + 1) acc
+    else
+      let part := cs.take q.length
+      if part.length == q.length && (List.zipWith same q part).all id then
+        spots q fold (cs.drop q.length) (i + q.length) (i :: acc)
+      else spots q fold rest (i + 1) acc
+
+def spotsIn (q line : String) : List Nat :=
+  let fold := !q.any (·.isUpper)
+  if q.isEmpty then [] else spots (if fold then q.toLower else q).data fold line.data 0 []
+
+def firstSpot (q : String) (back : Bool) (ok : Place → Bool) : List (Nat × String) → Option Place
+  | [] => none
+  | (i, s) :: rest =>
+    let here := (spotsIn q s).filter (fun c => ok (i, c))
+    match if back then here.getLast? else here.head? with
+    | some c => some (i, c)
+    | none => firstSpot q back ok rest
+
+/-- 從 `at'` 開始（或往回）的第一個 `q`，到底就從另一頭繼續。 -/
+def seek (d : Doc) (q : String) (at' : Place) (back : Bool) : Option Place :=
+  let ls := d.lines.enum
+  let (l, c) := at'
+  let before := ls.take (l + 1)
+  let after := ls.drop l
+  let first (ls : List (Nat × String)) (ok : Place → Bool) : Option Place :=
+    firstSpot q back ok ls
+  let any' (_ : Place) : Bool := true
+  if back then
+    match first before.reverse (fun p => p.1 < l || p.2 < c) with
+    | some p => some p
+    | none => first after.reverse any'
+  else match first after (fun p => p.1 > l || p.2 ≥ c) with
+    | some p => some p
+    | none => first before any'
+
+def findFrom (at' : Place) (back : Bool) : Page App Unit := withDoc (fun d => do
+  let q ← field "f"
+  unhit
+  match seek d q at' back with
+  | some (l, c) =>
+    modify (fun a => { a with hit := some ((l, c), q.length) })
+    repaint d l (some (c, q.length))
+    reveal d.code (l, c)
+    setText "count" s!"第 {l + 1} 行"
+  | none => setText "count" (if q.isEmpty then "" else "沒有找到"))
+
+/-- 目前的地方：找到的，不然就是檔案開頭。 -/
+def here : Page App Place := do
+  return (((← get).hit.map (·.1)).getD (0, 0))
+
+def findTyped : Page App Unit := do findFrom (← here) false
+def findNext : Page App Unit := do
+  let (l, c) ← here
+  findFrom (l, if (← get).hit.isSome then c + 1 else c) false
+def findPrev : Page App Unit := do findFrom (← here) true
+
+def closeFind : Page App Unit := do
+  let hit := (← get).hit
+  unhit
+  show' "find" false
+  modify (fun a => { a with finding := false })
+  withDoc (fun d => match hit with
+    | some ((l, c), n) => Page.select d.code (l, c) (l, c + n)
+    | none => focus d.code)
+
+def findKey : Page App Unit := do
+  let k ← key
+  if k == "Escape" then closeFind else if k == "Enter" then findNext else findPrev
+
+def replaceOne : Page App Unit := withDoc (fun d => do
+  let new ← field "r"
+  match (← get).hit with
+  | some ((l, c), n) =>
+    edit d.code (l, c) ((d.line l).extract c (c + n)) new
+    let d := { d with lines := d.lines.set l ((d.line l).take c ++ new ++ (d.line l).drop (c + n)) }
+    match seek d (← field "f") (l, c + new.length) false with
+    | some (l, c) =>
+      modify (fun a => { a with goal := none, hit := none })
+      reveal d.code (l, c)
+      setText "count" s!"下一個在第 {l + 1} 行"
+    | none => setText "count" "沒有了"
+    focus "r"
+  | none => findNext)
+
+def replaceKey : Page App Unit := do
+  if (← key) == "Escape" then closeFind else replaceOne
+
+def replaceAll : Page App Unit := withDoc (fun d => do
+  let q ← field "f"
+  let new ← field "r"
+  let change (s : String) : String × Nat :=
+    let ps := spotsIn q s
+    let (out, last) := ps.foldl (fun (acc : String × Nat) p => (acc.1 ++ s.extract acc.2 p ++ new, p + q.length)) ("", 0)
+    if ps.isEmpty then (s, 0) else (out ++ s.drop last, ps.length)
+  let rs := d.lines.map change
+  let n := (rs.map (·.2)).sum
+  if n > 0 then edit d.code (0, 0) ("\n".intercalate d.lines) ("\n".intercalate (rs.map (·.1)))
+  setText "count" s!"取代了 {n} 個"
+  focus "f")
+
+/-! ## 選單：找檔案、命令、行號、符號，還有要問的問題 -/
+
+def commands : List Item := [
+  ⟨"存檔", "⌘S", "save"⟩, ⟨"全部存檔", "", "saveAll"⟩, ⟨"新檔案…", "⌘N", "new"⟩, ⟨"改名…", "", "rename"⟩,
+  ⟨"刪除這個檔案…", "", "delete"⟩, ⟨"關閉分頁", "⌘W", "close"⟩, ⟨"下一個分頁", "⌘⇧]", "next"⟩, ⟨"上一個分頁", "⌘⇧[", "previous"⟩,
+  ⟨"尋找和取代", "⌘F", "find"⟩, ⟨"搜尋整個資料夾", "⌘⇧F", "search"⟩, ⟨"到第幾行…", "⌃G", "line"⟩, ⟨"到定義…", "⌘⇧O", "symbol"⟩,
+  ⟨"加上或拿掉註解", "⌘/", "comment"⟩, ⟨"往上移", "⌥↑", "up"⟩, ⟨"往下移", "⌥↓", "down"⟩, ⟨"往下複製", "⌥⇧↓", "copy"⟩,
+  ⟨"刪除整行", "⌘⇧K", "cut"⟩, ⟨"淺色或深色", "", "theme"⟩, ⟨"顯示或隱藏側欄", "⌘B", "side"⟩, ⟨"重新整理檔案總管", "", "refresh"⟩]
+
+def within (q : List Char) : List Char → Bool
+  | [] => q.isEmpty
+  | d :: ds => match q with
+    | [] => true
+    | c :: cs => if c == d then within cs ds else within q ds
+
+/-- `q` 的字依序都在 `s` 裡面；越小越像，檔名裡連著的最像。 -/
+def score (q s : String) : Option Nat :=
+  if q.isEmpty then some 1 else
+  let s := s.toLower
+  if !within q.data s.data then none
+  else if q.isInfixOf (Path.fileName s) then some 0 else if q.isInfixOf s then some 1 else some 2
+
+def best (q : String) (items : List Item) : List Item :=
+  let q := (q.replace " " "").toLower
+  let rs := items.filterMap (fun i => (score q i.label).map (fun n => (n, i)))
+  let of' (n : Nat) : List Item := (rs.filter (fun r => r.1 == n)).map (·.2)
+  (of' 0 ++ of' 1 ++ of' 2).take 50
+
+def symbols (d : Doc) : List Item :=
+  let words := ("def theorem abbrev structure inductive class instance opaque lemma fn struct enum trait impl mod function " ++
+    "interface type func").words
+  let skip := ["partial", "pub", "private", "protected", "noncomputable", "export", "async", "default", "unsafe", "static"]
+  d.lines.enum.filterMap (fun (i, s) =>
+    let ws := (s.take 120).words.dropWhile skip.contains
+    if words.contains (ws.headD "") || d.lang == "md" && s.startsWith "#" then
+      some ⟨" ".intercalate (ws.take 5), s!"第 {i + 1} 行", s!"line {i + 1}"⟩ else none)
+
+def drawItems : Page App Unit := do
+  let a ← get
+  setHtml "items" (String.join (a.items.enum.map (fun (i, it) =>
+    let cls := if i == a.chosen then " class=on" else ""
+    s!"<button{cls} onclick=\"clicked\" data-value=\"{i}\">{esc it.label}<small>{esc it.note}</small></button>")))
+
+/-- 依輸入的字列出選項。 -/
+def refilter (q : String) : Page App Unit := do
+  let a ← get
+  let items :=
+    if a.asking == "" then
+      if q.startsWith ">" then best (q.drop 1) commands
+      else if q.startsWith ":" then [⟨"到第 " ++ q.drop 1 ++ " 行", "", "line " ++ q.drop 1⟩]
+      else if q.startsWith "@" then best (q.drop 1) ((a.doc?.map symbols).getD [])
+      else best q (a.all.map (fun f => ⟨f, "", "open " ++ f⟩))
+    else if a.asking == "new" then [⟨"建立 " ++ q, "中間的資料夾會一起建立", "create " ++ q⟩]
+    else if a.asking == "rename" then [⟨"改名成 " ++ q, "", "rename! " ++ q⟩]
+    else a.items
+  set { a with items := items, chosen := 0 }
+  drawItems
+
+def ask (what q hint : String) (items : List Item) : Page App Unit := do
+  modify (fun a => { a with choosing := true, asking := what, items := items })
+  show' "palette" true
+  setAttr "q" "placeholder" hint
+  setValue "q" q
+  focus "q"
+  refilter q
+
+def closePalette : Page App Unit := do
+  show' "palette" false
+  modify (fun a => { a with choosing := false, items := [] })
+  withDoc (fun d => focus d.code)
+
+def close (n : Nat) : Page App Unit := do
+  match (← get).docs.find? (fun d => d.n == n) with
+  | some d =>
+    let ways : List Item := [⟨"存檔後關閉", "", s!"saveClose {n}"⟩,
+      ⟨"不存檔，直接關閉", "改過的內容會不見", s!"close! {n}"⟩, ⟨"取消", "", ""⟩]
+    if d.dirty then ask "close" "" s!"{Path.fileName d.path} 還沒存檔" ways else drop n
+  | none => pure ()
+
+def step' (forward : Bool) : Page App Unit := do
+  let a ← get
+  let ns := a.docs.map (·.n)
+  let i := (ns.indexOf? a.active).getD 0
+  match ns.get? ((if forward then i + 1 else i + ns.length - 1) % Nat.max ns.length 1) with
+  | some n => activate n
+  | none => pure ()
+
+def sideTo (files : Bool) : Page App Unit := do
+  show' "side" true
+  show' "files" files
+  show' "search" (!files)
+  modify (fun a => { a with side := true })
+  if !files then focus "what"
+
+/-- 做選單裡的一件事：動詞，和它後面的字。 -/
+def perform (act : String) : Page App Unit := do
+  let verb := act.takeWhile (· != ' ')
+  let arg := (act.drop (verb.length + 1)).trim
+  let n := arg.toNat?.getD 0
+  let a ← get
+  let path := (a.doc?.map (·.path)).getD ""
+  match verb with
+  | "open" => visit arg
+  | "line" =>
+    if arg.isEmpty then ask "" ":" "" []
+    else withDoc (fun d => do
+      let l := Nat.min (n - 1) (d.lines.length - 1)
+      Page.select d.code (l, 0) (l, 0))
+  | "symbol" => ask "" "@" "" []
+  | "save" => withDoc (fun d => save d false)
+  | "saveAll" => for d in a.docs do
+      if d.dirty then save d false
+  | "new" => ask "new" (let dir := Path.parent path; if dir.isEmpty then "" else dir ++ "/") "新檔案的路徑" []
+  | "create" => if !arg.isEmpty then writeFile arg ""
+  | "rename" => if !path.isEmpty then ask "rename" path "新的路徑" []
+  | "rename!" => withDoc (fun d => do
+      if d.dirty then note "請先存檔再改名"
+      else if arg != d.path && !arg.isEmpty then
+        renameFile d.path arg
+        drop d.n
+        readFile arg)
+  | "delete" => do
+      let sure : List Item := [⟨"取消", "", ""⟩, ⟨"刪除 " ++ path, "不會放進垃圾桶", "delete!"⟩]
+      if !path.isEmpty then ask "delete" "" s!"要刪除 {path} 嗎？刪掉後救不回來" sure
+  | "delete!" => withDoc (fun d => do
+      removeFile d.path
+      drop d.n)
+  | "close" => close a.active
+  | "close!" => drop n
+  | "saveClose" => match a.docs.find? (fun d => d.n == n) with
+    | some d => do
+      save d false
+      if !d.clash then update n (fun d => { d with closing := true })
+    | none => pure ()
+  | "next" => step' true
+  | "previous" => step' false
+  | "find" => do
+      show' "find" true
+      modify (fun a => { a with finding := true })
+      withDoc (fun d => do
+        let ((l, c), (l2, c2)) ← selection
+        if (← focused) == d.code then
+          if l == l2 && c2 > c then setValue "f" ((d.line l).extract c c2)
+          modify (fun a => { a with hit := some ((l, c), 0) }))
+      focus "f"
+  | "search" => sideTo false
+  | "comment" => withDoc toggleComment
+  | "up" => withDoc (fun d => moveLines d true false)
+  | "down" => withDoc (fun d => moveLines d false false)
+  | "copyUp" => withDoc (fun d => moveLines d true true)
+  | "copy" => withDoc (fun d => moveLines d false true)
+  | "cut" => withDoc deleteLines
+  | "theme" => do
+      setAttr "app" "class" (if a.light then "" else "light")
+      modify (fun a => { a with light := !a.light })
+  | "side" => do
+      show' "side" (!a.side)
+      modify (fun a => { a with side := !a.side })
+  | "refresh" => refresh
+  | _ => pure ()
+
+def choose (i : Nat) : Page App Unit := do
+  let act := (((← get).items.get? i).map (·.act)).getD ""
+  closePalette
+  perform act
+
+def clicked : Page App Unit := do choose ((← value).toNat?.getD 0)
+def typed : Page App Unit := do refilter (← field "q")
+def picking : Page App Unit := do
+  let a ← get
+  let n := a.items.length
+  let go (i : Nat) : Page App Unit := do
+    modify (fun a => { a with chosen := if n == 0 then 0 else i % n })
+    drawItems
+  match ← key with
+  | "ArrowDown" => go (a.chosen + 1)
+  | "ArrowUp" => go (a.chosen + n - 1)
+  | "Enter" => choose a.chosen
+  | _ => closePalette
+
+/-! ## 瀏覽器對檔案的回答 -/
+
+def gotFile (path error : String) (lines : List String) (hash : Nat) : Page App Unit := do
+  let a ← get
+  let (ls, crlf) := plain lines
+  match a.docs.find? (fun d => d.path == path), a.drafts.find? (fun d => d.path == path) with
+  | some d, _ =>
+    if !error.isEmpty then
+      -- 檔案不見了，這裡的內容就算還沒存檔
+      update d.n (fun d => { d with clash := true, rev := d.rev + 1 })
+      drawTabs
+    else if !d.dirty then
+      let d' := { d with lines := ls, crlf := crlf, modes := d.modes.take 1, rev := d.rev + 1, saved := d.rev + 1,
+        base := hash, clash := false }
+      update d.n (fun _ => d')
+      fill d' d.lines.length
+      if d.drafted > 0 then removeFile (draftName path)
+      drawTabs
+      soon
+  | none, some draft =>
+    set { a with drafts := a.drafts.filter (fun d => d.path != path) }
+    add path draft.lines draft.crlf draft.base 1
+    let gone := !error.isEmpty && draft.base != 0
+    if gone || error.isEmpty && draft.base != hash then
+      update (← get).active (fun d => { d with clash := true })
+      drawTabs
+    note "接回了上次還沒存檔的內容"
+  | none, none =>
+    if error.isEmpty then add path ls crlf hash 0
+    else note s!"打不開 {path}：{because error}"
+
+def answer : Page App Unit := do
+  let op ← key
+  let path ← Page.path
+  let error ← Page.error
+  let inDrafts := path == draftFolder || path.startsWith (draftFolder ++ "/")
+  if error.startsWith "no folder" then
+    setHtml "how" ("這一頁還不能讀寫檔案。關掉視窗，啟動時指定資料夾：" ++
+      "<code>./build/leebrowser --folder 資料夾 apps/editor/index.html</code>")
+  else if inDrafts then
+    if op == "listFolder" then
+      for e in (← valueLines) do
+        if e.startsWith "f " && e != "f .gitignore" then readFile (path ++ "/" ++ e.drop 2)
+    else if op == "readFile" && error.isEmpty then
+      let name := (path.drop (draftFolder.length + 1)).replace "%2F" "/" |>.replace "%25" "%"
+      let ls ← valueLines
+      match (ls.headD "").words with
+      | [base, kind] =>
+        modify (fun a => { a with drafts := ⟨name, base.toNat?.getD 0, kind == "crlf", ls.drop 1⟩ :: a.drafts })
+        readFile name
+      | _ => pure ()
+    else if op == "overwriteFile" && !error.isEmpty then note s!"草稿寫不進去，請馬上存檔：{error}"
+  else match op with
+  | "listFolder" =>
+    let es := (← valueLines).filter (· != "")
+    modify (fun a => { a with folders := (path, es) :: a.folders.filter (fun f => f.1 != path) })
+    drawTree
+  | "listAll" =>
+    let files := (← valueLines).filter (· != "")
+    modify (fun a => { a with all := files })
+    if (← get).choosing && (← get).asking == "" then refilter (← field "q")
+  | "searchFiles" =>
+    let ls := (← valueLines).filter (· != "")
+    let line (acc : String × String) (l : String) : String × String :=
+      match l.splitOn ":" with
+      | f :: n :: rest =>
+        (f, acc.2 ++ (if f == acc.1 then "" else s!"<p title=\"{esc f}\">{esc f}</p>") ++
+          button "" "openLine" (f ++ ":" ++ n) l (n ++ "　" ++ ":".intercalate rest))
+      | _ => acc
+    setHtml "found" (if ls.isEmpty then "<p>沒有找到</p>" else (ls.foldl line ("", "")).2)
+    if ls.length ≥ 500 then note "只列出前 500 個"
+  | "readFile" => gotFile path error (← valueLines) (← value).hash
+  | "fileChanged" =>
+    match (← get).docs.find? (fun d => d.path == path) with
+    | some d =>
+      if d.dirty then
+        update d.n (fun d => { d with clash := true })
+        drawTabs
+      else readFile path
+    | none => pure ()
+  | "renameFile" => if error.isEmpty then refresh else note s!"沒有改名：{because error}"
+  | "removeFile" => if error.isEmpty then refresh else note s!"沒有刪除：{because error}"
+  | _ =>
+    -- 寫檔案
+    match (← get).docs.find? (fun d => d.path == path) with
+    | some d =>
+      if error.isEmpty then
+        if d.drafted > 0 then removeFile (draftName path)
+        if d.base == 0 then refresh
+        update d.n (fun d => { d with saved := d.sent, base := d.sentBase, drafted := 0, clash := false })
+        note s!"存好了 {path}"
+        if d.closing then drop d.n
+      else
+        update d.n (fun d => { d with sent := d.saved, clash := d.clash || error == "changed", closing := false })
+        if error != "changed" then note s!"沒有存成 {path}：{because error}"
+      drawTabs
+    | none =>
+      if error.isEmpty then
+        refresh
+        visit path
+      else note s!"沒有建立 {path}：{because error}"
+
+/-! ## 按鈕和快捷鍵 -/
+
+def openIt : Page App Unit := do visit (← value)
+def openLine : Page App Unit := do
+  let v ← value
+  let n := (v.splitOn ":").getLastD ""
+  let path := v.dropRight (n.length + 1)
+  modify (fun a => { a with goal := some (path, n.toNat?.getD 1 - 1) })
+  visit path
+def toggle : Page App Unit := do
+  let f ← value
+  let a ← get
+  if a.opened.contains f then
+    set { a with opened := a.opened.filter (· != f) }
+    drawTree
+  else
+    set { a with opened := f :: a.opened }
+    listFolder f
+def pick : Page App Unit := do activate ((← value).toNat?.getD 0)
+def closeTab : Page App Unit := do close ((← value).toNat?.getD 0)
+def newFile : Page App Unit := perform "new"
+def showFiles : Page App Unit := sideTo true
+def showSearch : Page App Unit := sideTo false
+def showCommands : Page App Unit := ask "" ">" "" []
+def searchNow : Page App Unit := do
+  setHtml "found" "<p>搜尋中…</p>"
+  searchFiles (← field "what")
+
+def shortcut : Page App Unit := do
+  let k ← key
+  let keys : List (String × String) := [("Mod+s", "save"), ("Mod+n", "new"), ("Mod+w", "close"), ("Mod+f", "find"),
+    ("Mod+Shift+f", "search"), ("Mod+g", "line"), ("Ctrl+g", "line"), ("Mod+Shift+o", "symbol"), ("Mod+/", "comment"),
+    ("Alt+ArrowUp", "up"), ("Alt+ArrowDown", "down"), ("Alt+Shift+ArrowUp", "copyUp"), ("Alt+Shift+ArrowDown", "copy"),
+    ("Mod+Shift+k", "cut"), ("Mod+b", "side"), ("Mod+Shift+}", "next"), ("Mod+Shift+{", "previous")]
+  match keys.lookup k with
+  | some act => perform act
+  | none =>
+    if k == "Mod+p" then ask "" "" "檔名，或 > 命令、: 行號、@ 定義" []
+    else if k == "Mod+Shift+p" then showCommands
+    else if k == "Mod+Shift+e" then showFiles
+    else if (← get).finding then closeFind
+
+def start : Page App Unit := do
+  refresh
+  listFolder draftFolder

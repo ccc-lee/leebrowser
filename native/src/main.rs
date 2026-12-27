@@ -2,7 +2,8 @@
 //!
 //! It connects to the browser on 127.0.0.1:PORT. Both ways, a message is its length in bytes, a line
 //! break and the text. The first one is the program; the answer is empty when it is ready, else the
-//! error. Each one after it is an event, answered with the changes to the page (`src/Page.lee`).
+//! error. Each one after it is an event (`Fields::read`), answered with the changes to the page
+//! (`src/Page.lee`): U+001E between them, U+001F between the parts of one.
 //!
 //! What keeps a page's program harmless:
 //! - nothing of it runs while it is being checked (`main` turns off the VM for tactics and the SMT
@@ -141,6 +142,74 @@ fn effects(src: &lee_vm::Source, roots: &[&str]) -> Result<Option<String>, Strin
     Ok(None)
 }
 
+/// The page's form fields. The browser sends what changed in them, so that a long text does not travel
+/// for every key that is pressed.
+#[derive(Default)]
+struct Fields(Vec<(String, Vec<u16>, Value)>);
+
+impl Fields {
+    fn set(&mut self, id: &str, start: usize, removed: usize, new: &str) -> Option<()> {
+        let i = match self.0.iter().position(|f| f.0 == id) {
+            Some(i) => i,
+            None => {
+                self.0.push((id.into(), vec![], Value::Erased));
+                self.0.len() - 1
+            }
+        };
+        let text = &mut self.0[i].1;
+        text.get(start..start.checked_add(removed)?)?;
+        text.splice(start..start + removed, new.encode_utf16());
+        let text = String::from_utf16_lossy(text);
+        let lines = Value::list(text.split('\n').map(Value::string).collect());
+        let value = Value::ctor(0, vec![Value::string(&text), lines]);
+        self.0[i].2 = Value::ctor(0, vec![Value::string(id), value]);
+        Some(())
+    }
+
+    /// An event: the handler's number, the nine parts after `key` that `Page.Env.event` has, then `id,
+    /// start, removed, new text` for each field that changed, in UTF-16 units. The arguments of `Page.step`.
+    fn read(&mut self, event: &str) -> Option<Vec<Value>> {
+        let parts: Vec<&str> = event.split('\u{1f}').collect();
+        let (about, changed) = parts.get(1..)?.split_at_checked(10)?;
+        for c in changed.chunks(4) {
+            let [id, start, removed, new] = c else {
+                return None;
+            };
+            self.set(id, start.parse().ok()?, removed.parse().ok()?, new)?;
+        }
+        let (value, target) = (parts[2], parts[3]);
+        let mut about: Vec<Value> = about.iter().map(|p| Value::string(p)).collect();
+        if target.is_empty() {
+            // Field `""` is the event's own value, for `valueLines`.
+            let old = self.0.iter().find(|f| f.0.is_empty()).map_or(0, |f| f.1.len());
+            self.set("", 0, old, value)?;
+        } else if value.is_empty() {
+            // It is the value of a field, which the browser does not send twice.
+            if let Some(f) = self.0.iter().find(|f| f.0 == target) {
+                about[1] = f.2.view()?.1.pop()?.view()?.1.swap_remove(0);
+            }
+        }
+        Some(vec![
+            Value::string(parts[0]),
+            Value::list(about),
+            Value::list(self.0.iter().map(|f| f.2.clone()).collect()),
+        ])
+    }
+}
+
+/// The changes that a handler left, as text.
+fn changes(v: &Value) -> Option<String> {
+    let mut out = String::new();
+    for (i, change) in v.list_items()?.iter().enumerate() {
+        out += if i == 0 { "" } else { "\u{1e}" };
+        for (j, part) in change.list_items()?.iter().enumerate() {
+            out += if j == 0 { "" } else { "\u{1f}" };
+            out.extend(part.to_string_value()?.chars().filter(|c| !matches!(c, '\u{1e}' | '\u{1f}')));
+        }
+    }
+    Some(out)
+}
+
 fn serve(mut out: TcpStream, start: Instant) -> Option<()> {
     let mut inp = BufReader::new(out.try_clone().ok()?);
     let due = |s: u64| DUE.store(start.elapsed().as_millis() as u64 + s * 1000, Relaxed);
@@ -190,24 +259,24 @@ fn serve(mut out: TcpStream, start: Instant) -> Option<()> {
         (Err(e), _) | (_, Err(e)) => return send(&mut out, &format!("0: {e}")).ok(),
     };
     send(&mut out, "").ok()?;
+    let mut fields = Fields::default();
     loop {
         DUE.store(0, Relaxed);
         let event = receive(&mut inp)?;
         due(EVENT_SECONDS);
+        let mut args = vec![state.clone()];
+        args.extend(fields.read(&event)?);
         // A handler that panics leaves the state as it was.
-        let changes = match vm
-            .m
-            .call(step.clone(), vec![state.clone(), Value::string(&event)])
-        {
+        let answer = match vm.m.call(step.clone(), args) {
             Ok(r) => {
-                let (_, mut fields) = r.view()?;
-                let changes = fields.pop()?.to_string_value()?;
-                state = fields.pop()?;
-                changes
+                let (_, mut pair) = r.view()?;
+                let answer = changes(&pair.pop()?)?;
+                state = pair.pop()?;
+                answer
             }
             Err(e) => format!("log\u{1f}{e}"),
         };
-        send(&mut out, &changes).ok()?;
+        send(&mut out, &answer).ok()?;
     }
 }
 

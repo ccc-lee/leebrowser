@@ -3,6 +3,7 @@ import Html
 import Css
 import Fetch
 import Script
+import Files
 
 /-! # leebrowser: HTML + CSS + Lee
 
@@ -17,6 +18,13 @@ structure Tab where
   script : Option Net.Socket := none
   back : List Url := []
   forward : List Url := []
+  /-- The numbers of the handlers that the browser itself calls, on `body`. -/
+  own : List (String × String) := []
+  /-- The page that may use a folder, and whether it is the one open now. -/
+  grant : Option Files.Grant := none
+  granted : Bool := false
+  /-- Answers about files that wait to be handed to the page. -/
+  answers : List String := []
 
 /-! ## The window's page: a tool bar and the place where pages are drawn -/
 
@@ -27,19 +35,21 @@ def shell : String :=
 html,body{height:100%;margin:0} body{display:flex;flex-direction:column;font:14px system-ui,sans-serif}
 #bar{display:flex;gap:4px;padding:6px;background:#e8eaee;border-bottom:1px solid #c5cad3}
 #bar button{width:32px;border:0;border-radius:6px;background:none;font-size:16px;color:#222} #bar button:hover{background:#d3d7de}
-#bar button:disabled{color:#aaa;background:none} #address{flex:1;padding:5px 10px;border:1px solid #c5cad3;border-radius:6px;font:inherit;color:#111;background:#fff}
+#bar button:disabled{color:#aaa;background:none} #folder{align-self:center;font-size:12px;color:#8a5a00} #address{flex:1;padding:5px 10px;border:1px solid #c5cad3;border-radius:6px;font:inherit;color:#111;background:#fff}
 #page{flex:1;overflow:auto;contain:strict;background:#fff;color:#000;font:16px/1.4 system-ui,sans-serif}
 #page.busy{cursor:progress}
 #note{padding:6px 10px;background:#fde8e8;color:#8a1c1c;white-space:pre-wrap;font:12px ui-monospace,monospace;max-height:30%;overflow:auto} #note:empty{display:none}
 </style></head><body>
-<form id=\"bar\"><button type=\"button\" id=\"back\">←</button><button type=\"button\" id=\"forward\">→</button><button type=\"button\" id=\"reload\">↻</button><input id=\"address\" spellcheck=\"false\" autocapitalize=\"off\"></form>
+<form id=\"bar\"><button type=\"button\" id=\"back\">←</button><button type=\"button\" id=\"forward\">→</button><button type=\"button\" id=\"reload\">↻</button><input id=\"address\" spellcheck=\"false\" autocapitalize=\"off\"><span id=\"folder\"></span></form>
 <div id=\"page\"></div><div id=\"note\"></div>
 <script nonce=\"leebrowser\">
 " ++ GUI.leeCallScript ++ "
 const $ = id => document.getElementById(id), page = $('page').attachShadow({ mode: 'open' });
+const mac = /Mac/.test(navigator.platform), sent = new Map(), touched = new Set();
 let timer = 0, waiting = false;
-function show(title, url, css, html, back, forward) {
-  clearInterval(timer);
+function show(title, url, css, html, folder, back, forward) {
+  clearInterval(timer); sent.clear(); touched.clear();
+  $('folder').textContent = folder;
   document.title = title; $('address').value = url; $('note').textContent = $('page').className = '';
   $('back').disabled = !back; $('forward').disabled = !forward;
   const own = document.createElement('style'), theirs = document.createElement('style');
@@ -58,34 +68,160 @@ function ready() {
   if (body?.dataset.ontick) timer = setInterval(() => { if (!waiting) fire('tick', body); }, Math.max(16, body.getAttribute('tick') || 1000));
 }
 const valueOf = el => /^(checkbox|radio)$/.test(el.type) ? String(el.checked) : String(el.value ?? '');
+const surrogate = (s, i, from) => (s.charCodeAt(i) & 0xfc00) === from;
+// What changed in the fields since the last event: `id, start, removed, new text`.
+function changed() {
+  const out = [];
+  for (const f of page.querySelectorAll('input[id],select[id],textarea[id]')) {
+    const last = sent.get(f.id);
+    if (last?.el === f && f.localName === 'textarea' && !touched.has(f)) continue;
+    const old = last?.value ?? '', now = valueOf(f).replace(/[\\x1e\\x1f]/g, '');
+    sent.set(f.id, { el: f, value: now });
+    if (last && old === now) continue;
+    let a = 0, b = 0;
+    const most = Math.min(old.length, now.length);
+    while (a < most && old.charCodeAt(a) === now.charCodeAt(a)) a++;
+    if (a && surrogate(now, a - 1, 0xd800)) a--;
+    while (b < most - a && old.charCodeAt(old.length - 1 - b) === now.charCodeAt(now.length - 1 - b)) b++;
+    if (b && surrogate(now, now.length - b, 0xdc00)) b--;
+    out.push(f.id, String(a), String(old.length - a - b), now.slice(a, now.length - b));
+  }
+  touched.clear();
+  return out;
+}
+// Line and column of an offset in a text, and back. A column counts characters, as Lee does.
+function place(text, at) {
+  const start = at ? text.lastIndexOf('\\n', at - 1) + 1 : 0;
+  let line = 0;
+  for (let i = -1; (i = text.indexOf('\\n', i + 1)) >= 0 && i < start;) line++;
+  return [line, [...text.slice(start, at)].length].map(String);
+}
+function offset(text, line, col) {
+  let at = 0;
+  for (; line > 0 && text.includes('\\n', at); line--) at = text.indexOf('\\n', at) + 1;
+  for (; col > 0 && at < text.length && text[at] !== '\\n'; col--) at += surrogate(text, at, 0xd800) ? 2 : 1;
+  return at;
+}
+function selection() {
+  const el = page.activeElement;
+  if (!el?.id || el.selectionStart == null) return ['', '', '', '', ''];
+  return [el.id, ...place(el.value, el.selectionStart), ...place(el.value, el.selectionEnd)];
+}
 async function fire(type, el, key = '') {
   const handler = el?.dataset['on' + type];
   if (handler === undefined) return;
-  const fields = [...page.querySelectorAll('input[id],select[id],textarea[id]')].flatMap(f => [f.id, valueOf(f)]);
+  const value = el.dataset.value ?? (el.id && 'value' in el ? '' : valueOf(el));
   waiting = true;
-  await leeCall('event', [handler, key, el.dataset.value ?? valueOf(el), ...fields].map(s => s.replace(/[\\x1e\\x1f]/g, '')).join('\\x1f'));
+  await leeCall('event', [handler, key, value, el.id, '', '', ...selection(), ...changed()].join('\\x1f'));
   waiting = false;
+}
+function rows(id, start, count, nodes) {
+  const el = page.getElementById(id);
+  if (!el) return;
+  for (; count > 0 && el.children[start]; count--) el.children[start].remove();
+  if (el.children[start]) el.children[start].before(...nodes); else el.append(...nodes);
+}
+function htmlRows(id, start, count, html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  rows(id, start, count, [...t.content.children]);
+}
+function lineRows(id, start, count, text) {
+  rows(id, start, count, text.split('\\n').map(s => { const d = document.createElement('div'); d.textContent = s; return d; }));
+}
+// As if typed: `execCommand` is what keeps undo working.
+function edit(id, line, col, old, text) {
+  const el = page.getElementById(id), at = offset(el.value, line, col), end = at + old.length;
+  if (!el.value.startsWith(old, at)) return;
+  const move = p => p < at ? p : p >= end ? p + text.length - old.length : Math.min(p, at + text.length);
+  const a = move(el.selectionStart), b = move(el.selectionEnd);
+  el.focus(); el.setSelectionRange(at, end);
+  document.execCommand(text ? 'insertText' : 'delete', false, text);
+  el.setSelectionRange(a, b); moved(el);
+}
+function select(id, line, col, line2, col2) {
+  const el = page.getElementById(id);
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  el.setSelectionRange(offset(el.value, line, col), offset(el.value, line2, col2));
+  reveal(id, line, col); moved(el);
+}
+function reveal(id, line, col) {
+  const el = page.getElementById(id);
+  if (!el) return;
+  const css = getComputedStyle(el), high = parseFloat(css.lineHeight), pen = document.createElement('canvas').getContext('2d');
+  const at = offset(el.value, line, col);
+  let box = el;
+  while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+  if (!box || !high) return;
+  pen.font = css.font;
+  const top = parseFloat(css.paddingTop) + line * high;
+  const left = parseFloat(css.paddingLeft) + pen.measureText(el.value.slice(el.value.lastIndexOf('\\n', at - 1) + 1, at)).width;
+  if (top < box.scrollTop || top + 2 * high > box.scrollTop + box.clientHeight) box.scrollTop = top - box.clientHeight / 3;
+  if (left < box.scrollLeft + parseFloat(css.paddingLeft) || left + 40 > box.scrollLeft + box.clientWidth) box.scrollLeft = left - box.clientWidth / 2;
 }
 function setAttr(id, name, value) {
   const el = page.getElementById(id);
   if (!el) return;
-  if (name === 'value' && 'value' in el) el.value = value;
+  if (name === 'value' && 'value' in el) { el.value = value; touched.add(el); }
   else if (name === 'checked') el.checked = value !== 'false';
   else el.setAttribute(name, value);
 }
 function removeAttr(id, name) { const el = page.getElementById(id); if (name === 'checked') el.checked = false; else el?.removeAttribute(name); }
+let caret = '';
+function moved(el) {
+  const now = selection().join();
+  if (now !== caret && page.activeElement === el) fire('select', el);
+  caret = now;
+}
+for (const type of ['keyup', 'mouseup', 'focusin']) page.addEventListener(type, e => moved(e.target));
 for (const type of ['click', 'input', 'change', 'submit'])
   page.addEventListener(type, e => {
+    if (type === 'input' || type === 'change') touched.add(e.target);
     const link = type === 'click' && e.target.closest('a[href]'), el = e.target.closest(`[data-on${type}]`);
     if (type === 'submit' || link) e.preventDefault();
-    fire(type, el);
+    fire(type, el, e.inputType);
     if (link) { const to = link.getAttribute('href'); if (to[0] === '#') jump(to.slice(1)); else leeCall('go', to); }
   });
+// What is typed while the page still answers a key it took waits here: after ⌘P it belongs to the box that opens.
+let held = null;
+const inner = () => page.activeElement ?? document.activeElement;
+async function take(el, name) {
+  held = [];
+  await fire('keydown', el, name);
+  await new Promise(r => setTimeout(r));
+  const late = held;
+  held = null;
+  for (const e of late) {
+    const again = new KeyboardEvent('keydown', { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey,
+      altKey: e.altKey, shiftKey: e.shiftKey, bubbles: true, composed: true, cancelable: true });
+    if (!inner().dispatchEvent(again) || held) continue;
+    if (e.key.length === 1) document.execCommand('insertText', false, e.key);
+    else if (e.key === 'Backspace') document.execCommand('delete');
+    else if (e.key === 'Enter' && inner().localName === 'textarea') document.execCommand('insertLineBreak');
+  }
+}
+// `keys` on an element with `onkeydown` says which keys it takes: those do nothing else, the others pass it by.
+// Without `keys` it sees every key that has no Ctrl or ⌘, and only scrolling is held back.
 document.addEventListener('keydown', e => {
   const at = e.composedPath()[0];
-  if (at === $('address') || e.metaKey || e.ctrlKey) return;
-  const el = at.closest?.('[data-onkeydown]') ?? page.querySelector('lee-body[data-onkeydown]');
-  if (el && /^(Arrow| $)/.test(e.key) && !/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(at.tagName)) e.preventDefault();
+  if (at === $('address') || e.isComposing || e.keyCode === 229) return;
+  if (held && !e.metaKey && !e.ctrlKey && (e.key.length === 1 || /^(Enter|Backspace|Tab)$/.test(e.key))) {
+    e.preventDefault();
+    return held.push(e);
+  }
+  const mod = mac ? e.metaKey : e.ctrlKey, chord = e.metaKey || e.ctrlKey || e.altKey;
+  const key = chord && e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  const name = (mod ? 'Mod+' : '') + (mac && e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') +
+    (e.shiftKey && (chord || key.length > 1) ? 'Shift+' : '') + key;
+  // The window has one list of things to undo: when it reaches a field that is hidden by now, the focus would be lost.
+  if (/^Mod\\+(Shift\\+)?z$/.test(name)) { const was = page.activeElement; setTimeout(() => was !== page.activeElement && was?.focus(), 50); }
+  const takes = el => el.hasAttribute('keys') ? el.getAttribute('keys').split(' ').includes(name) : !(e.metaKey || e.ctrlKey);
+  let el = at.closest?.('[data-onkeydown]') ?? page.querySelector('lee-body[data-onkeydown]');
+  while (el && !takes(el)) el = el.parentElement?.closest('[data-onkeydown]');
+  if (!el) return;
+  if (el.hasAttribute('keys')) { e.preventDefault(); return take(el, name); }
+  if (/^(Arrow| $)/.test(e.key) && !/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(at.tagName)) e.preventDefault();
   fire('keydown', el, e.key);
 });
 $('bar').onsubmit = e => { e.preventDefault(); $('address').blur(); leeCall('open', $('address').value); };
@@ -114,15 +250,15 @@ def localImages (base : Url) (ns : List Node) : IO (List (String × String)) := 
   return out
 
 /-- What becomes of the attributes that lead somewhere: handlers turn into their number, addresses are
-resolved, `style` is cleaned. -/
+resolved, `style` is cleaned. A page that may read files has nothing that leads out, so it cannot tell anyone. -/
 def check (tab : Tab) (images : List (String × String)) : Html.Check := fun name v =>
   if name.startsWith "on" then (tab.handlers.indexOf? v.trim).map toString
   else if name == "href" then
-    if v.startsWith "#" then some v else (Fetch.resolve tab.url v).map toString
+    if v.startsWith "#" then some v else if tab.granted then none else (Fetch.resolve tab.url v).map toString
   else if name == "src" then
     match images.lookup v with
     | some d => some d
-    | none => (Fetch.resolve tab.url v).bind (fun u => if Fetch.web u then some (toString u) else none)
+    | none => if tab.granted then none else (Fetch.resolve tab.url v).bind (fun u => if Fetch.web u then some (toString u) else none)
   else if name == "style" then some (Css.declarations v)
   else some v
 
@@ -136,6 +272,14 @@ def draw (tab : Tab) (ns : List Node) : IO String := do
 def change (tab : Tab) (parts : List String) : IO (String × Option Url) := do
   match parts with
   | ["text", id, s] => return (s!"page.getElementById({GUI.jsString id})?.replaceChildren({GUI.jsString s});", none)
+  | ["rows", id, start, count, s] =>
+    let html ← draw tab (Html.parse s)
+    return (call "htmlRows" [id, start, count, html], none)
+  | ["lines", id, start, count, s] => return (call "lineRows" [id, start, count, s], none)
+  | ["edit", id, line, col, old, new] => return (call "edit" [id, line, col, old, new], none)
+  | ["select", id, line, col, line2, col2] => return (call "select" [id, line, col, line2, col2], none)
+  | ["reveal", id, line, col] => return (call "reveal" [id, line, col], none)
+  | ["soon"] => return ("fire('tick', page.querySelector('lee-body'));", none)
   | ["html", id, s] =>
     let html ← draw tab (Html.parse s)
     return ("{ const el = page.getElementById(" ++ GUI.jsString id ++ "); if (el) el.innerHTML = " ++
@@ -147,7 +291,7 @@ def change (tab : Tab) (parts : List String) : IO (String × Option Url) := do
     | none => return ("", none)
   | ["unattr", id, name] => return (call "removeAttr" [id, name], none)
   | ["focus", id] => return (s!"page.getElementById({GUI.jsString id})?.focus();", none)
-  | ["go", href] => return ("", Fetch.resolve tab.url href)
+  | ["go", href] => return ("", if tab.granted then none else Fetch.resolve tab.url href)
   | ["log", s] =>
     IO.println ("page: " ++ String.mk (s.data.filter (fun c => c.toNat ≥ 32 || c == '\n')))
     return ("", none)
@@ -168,14 +312,15 @@ def document (u : Url) : IO (Url × List Node) := do
     else if r.mime.startsWith "text/" then return (r.url, [.elem "pre" [] [.text r.text]])
     else return (r.url, problem "Cannot show this" ("Its type is " ++ r.mime))
 
-/-- The text of the elements `ns`, each either inside it or at the address in the attribute `src`. -/
-def sources (base : Url) (src : String) (ns : List Node) : IO String := do
+/-- The text of the elements `ns`, each either inside it or at the address in the attribute `src`. A page that may
+use files (`granted`) takes nothing from the web. -/
+def sources (base : Url) (granted : Bool) (src : String) (ns : List Node) : IO String := do
   let mut out : List String := []
   for n in ns do
     match Html.attr n src with
     | "" => out := Html.innerText n :: out
     | href =>
-      match Fetch.resolve base href with
+      match (Fetch.resolve base href).bind (fun u => if granted && Fetch.web u then none else some u) with
       | some u =>
         match ← Fetch.get u with
         | .ok r => out := r.text :: out
@@ -192,12 +337,46 @@ partial def handlersOf (n : Node) : List String :=
     ats.filterMap (fun a => if a.1.startsWith "on" && Html.events.contains (a.1.drop 2) then some a.2.trim else none)
       ++ ks.flatMap handlersOf
 
+/-! ## Files and leaving -/
+
+/-- Does what the page asks for (`["file", op, path, text]`) and keeps the answer for its `file` event. -/
+def fileWork (tab : IO.Ref Tab) (parts : List String) : IO Unit := do
+  let t ← tab.get
+  let op := parts.getD 1 ""
+  let path := parts.getD 2 ""
+  let answer (r : Except String String) : List String :=
+    let (value, error) := match r with | .ok s => (s, "") | .error e => ("", e)
+    t.answers ++ ["\u{1f}".intercalate ["file", op, value, "", path, error, "", "", "", "", ""]]
+  match if t.granted then t.grant else none with
+  | none => tab.set { t with answers := answer (.error "no folder: start the browser with --folder DIR PAGE") }
+  | some g =>
+    let (g, r) ← Files.run g op path (parts.getD 3 "")
+    tab.set { t with grant := some g, answers := match r with | some r => answer r | none => t.answers }
+
+/-- The page's program goes, after its `unload` event: it can still write files. -/
+def leave (tab : IO.Ref Tab) : IO Unit := do
+  let t ← tab.get
+  match t.script with
+  | none => pure ()
+  | some s =>
+    match t.own.lookup "unload" with
+    | none => pure ()
+    | some n =>
+      match ← Script.ask s ("\u{1f}".intercalate (n :: List.replicate 10 "")) 5000 with
+      | none => pure ()
+      | some changes =>
+        for c in changes.splitOn "\u{1e}" do
+          let parts := c.splitOn "\u{1f}"
+          if parts.headD "" == "file" then fileWork tab parts
+    s.close
+    tab.modify (fun t => { t with script := none, answers := [] })
+
 /-- Shows the page at `u`; `tab` has the history to keep. -/
 def load (tab : IO.Ref Tab) (u : Url) (back forward : List Url) : IO Unit := do
-  match (← tab.get).script with
-  | some s => s.close
-  | none => pure ()
+  leave tab
   let (u, ns) ← document u
+  let grant := (← tab.get).grant
+  let granted := (grant.map (·.page)) == some (toString { u with query := none, fragment := none })
   let title := ((Html.find "title" ns).head?.map Html.innerText).getD (toString u)
   let sheets := (Html.find "style" ns) ++
     (Html.find "link" ns).filter (fun n => (Html.attr n "rel").toLower == "stylesheet")
@@ -205,14 +384,17 @@ def load (tab : IO.Ref Tab) (u : Url) (back forward : List Url) : IO Unit := do
   let body := match Html.find "body" ns with
     | b :: _ => b
     | [] => Node.elem "body" [] ns
-  let css ← sources u "href" sheets
-  let source ← sources u "src" scripts
+  let css ← sources u granted "href" sheets
+  let source ← sources u granted "src" scripts
   let handlers := if scripts.isEmpty then [] else (handlersOf body ++ Script.definedIn source).eraseDups
-  let t : Tab := { url := u, handlers := handlers, script := none, back := back, forward := forward }
+  let t : Tab := { url := u, handlers := handlers, script := none, back := back, forward := forward,
+    grant := grant, granted := granted, own := ["file", "unload"].filterMap (fun e =>
+      (handlers.indexOf? (Html.attr body ("on" ++ e)).trim).map (fun n => (e, toString n))) }
   tab.set t
   let html ← draw t [body]
   GUI.setTitle (title.trim ++ " - leebrowser")
   GUI.eval ("show(" ++ ", ".intercalate ([title, toString u, Css.clean css, html].map GUI.jsString) ++
+    ", " ++ GUI.jsString (if granted then "📂 " ++ (grant.map (·.root)).getD "" else "") ++
     s!", {!back.isEmpty}, {!forward.isEmpty});")
   if !handlers.isEmpty then
     GUI.eval "$('page').className = 'busy';"
@@ -242,30 +424,61 @@ def event (tab : IO.Ref Tab) (e : String) : IO Unit := do
     match ← Script.ask s e 5000 with
     | none =>
       s.close
-      tab.set { t with script := none }
+      tab.set { t with script := none, answers := [] }
       GUI.eval (call "note" ["Lee: the page's program was stopped (too long or too much memory)"])
     | some "" => pure ()
     | some changes =>
       let mut js : List String := []
       let mut to : Option Url := none
       for c in changes.splitOn "\u{1e}" do
-        let (j, u) ← change t (c.splitOn "\u{1f}")
-        js := j :: js
-        if u.isSome then to := u
+        let parts := c.splitOn "\u{1f}"
+        if parts.headD "" == "file" then fileWork tab parts
+        else
+          let (j, u) ← change t parts
+          js := j :: js
+          if u.isSome then to := u
       GUI.eval (String.join js.reverse)
       match to with
       | some u => visit tab u
       | none => pure ()
 
+/-- Hands the page the next answer about a file; asks to be called again at once while there are more. -/
+def nextAnswer (tab : IO.Ref Tab) : IO GUI.Wait := do
+  let t ← tab.get
+  match t.answers with
+  | [] => return none
+  | a :: rest =>
+    tab.set { t with answers := rest }
+    match t.own.lookup "file" with
+    | some n => event tab (n ++ a.drop 4)
+    | none => pure ()
+    return some 0
+
+/-- `--folder DIR PAGE`: the page may use the files in the folder. -/
+def granted (dir page : String) : IO Files.Grant := do
+  let here ← IO.currentDir
+  if !(← IO.FS.isDir dir) then IO.throw (IO.userError ("not a folder: " ++ dir))
+  match ← Fetch.address page with
+  | some u =>
+    if u.scheme != "file" then IO.throw (IO.userError "--folder is for a page in a file, not one from the web")
+    return ⟨toString u, Path.join here dir, []⟩
+  | none => IO.throw (IO.userError ("not a file: " ++ page))
+
 def main (args : List String) : IO Unit := do
-  let tab ← IO.mkRef ({} : Tab)
-  GUI.run { title := "leebrowser", html := shell } fun cmd arg => do
+  let (grant, page) ← match args with
+    | "--folder" :: dir :: page :: _ => do
+      let g ← granted dir page
+      pure (some g, page)
+    | _ => pure (none, args.headD "examples/index.html")
+  if page.startsWith "--" then IO.throw (IO.userError "usage: leebrowser [--folder DIR] [PAGE]")
+  let tab ← IO.mkRef ({ grant := grant } : Tab)
+  GUI.runWith { title := "leebrowser", html := shell } (fun cmd arg => do
     let t ← tab.get
     match cmd with
-    | "start" => openAddress tab (args.headD "examples/index.html")
+    | "start" => openAddress tab page
     | "open" => openAddress tab arg
     | "go" =>
-      match Fetch.resolve t.url arg with
+      match if t.granted then none else Fetch.resolve t.url arg with
       | some u => visit tab u
       | none => pure ()
     | "back" =>
@@ -279,4 +492,5 @@ def main (args : List String) : IO Unit := do
     | "reload" => load tab t.url t.back t.forward
     | "event" => event tab arg
     | _ => pure ()
-    return ""
+    return "") (nextAnswer tab)
+  leave tab

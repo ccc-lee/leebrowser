@@ -1,0 +1,48 @@
+<!doctype html>
+<title>Lee Editor</title>
+<link rel="stylesheet" href="editor.css">
+
+<body onload="start" onfile="answer" ontick="tick" tick="500" onunload="keepDrafts" onkeydown="shortcut"
+  keys="Mod+s Mod+p Mod+Shift+p Mod+Shift+o Mod+g Ctrl+g Mod+f Mod+Shift+f Mod+Shift+e Mod+b Mod+n Mod+w Mod+/ Mod+Shift+k Mod+Shift+{ Mod+Shift+} Alt+ArrowUp Alt+ArrowDown Alt+Shift+ArrowDown Alt+Shift+ArrowUp Escape">
+<div id="app">
+  <nav>
+    <button title="檔案總管" onclick="showFiles">🗂</button>
+    <button title="搜尋整個資料夾" onclick="showSearch">🔍</button>
+    <button title="命令" onclick="showCommands">⚙</button>
+  </nav>
+  <aside id="side">
+    <section id="files">
+      <h2>檔案總管 <span><button title="新檔案" onclick="newFile">＋</button><button title="重新整理" onclick="refresh">↻</button></span></h2>
+      <div id="tree"></div>
+    </section>
+    <section id="search" hidden>
+      <h2>搜尋</h2>
+      <input id="what" placeholder="搜尋，按 Enter" onkeydown="searchNow" keys="Enter">
+      <div id="found"></div>
+    </section>
+  </aside>
+  <main>
+    <div id="tabs"></div>
+    <div id="clash" class="notice" hidden>磁碟上的檔案已經被別的程式改過或刪掉了。
+      <button onclick="saveMine">用我的版本覆蓋</button><button onclick="takeTheirs">改用磁碟上的版本</button></div>
+    <div id="find" class="notice" hidden>
+      <input id="f" placeholder="尋找" oninput="findTyped" onkeydown="findKey" keys="Enter Shift+Enter Escape">
+      <button title="上一個 (Shift+Enter)" onclick="findPrev">↑</button><button title="下一個 (Enter)" onclick="findNext">↓</button>
+      <input id="r" placeholder="取代成" onkeydown="replaceKey" keys="Enter Escape">
+      <button onclick="replaceOne">取代</button><button onclick="replaceAll">全部取代</button>
+      <span id="count"></span><button title="關閉 (Esc)" onclick="closeFind">✕</button></div>
+    <div id="editors"></div>
+    <div id="hello">
+      <h1>Lee Editor</h1>
+      <p id="how">從左邊選一個檔案，或按 <kbd>⌘P</kbd> 找檔案、<kbd>⌘⇧P</kbd> 找命令。</p>
+    </div>
+  </main>
+  <footer><span id="note"></span><span id="place"></span><span id="kind"></span></footer>
+</div>
+<div id="palette" hidden>
+  <input id="q" oninput="typed" onkeydown="picking" keys="ArrowUp ArrowDown Enter Escape">
+  <div id="items"></div>
+</div>
+
+<script type="text/lee" src="highlight.lee"></script>
+<script type="text/lee" src="editor.lee"></script>
