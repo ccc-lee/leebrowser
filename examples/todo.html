@@ -1,0 +1,56 @@
+<!doctype html>
+<title>待辦事項</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  ul { list-style: none; padding: 0 }
+  li { display: flex; gap: .75rem; align-items: center; padding: .5rem 0; border-bottom: 1px solid var(--line) }
+  li span { flex: 1 }
+  .done { color: #9aa5b1; text-decoration: line-through }
+  form { display: flex; gap: .5rem }
+  form input { flex: 1 }
+</style>
+
+<body onload="draw">
+<h1>待辦事項</h1>
+<form onsubmit="add"><input id="new" placeholder="要做什麼？"><button>加入</button></form>
+<ul id="list"></ul>
+<p id="left"></p>
+<p><a href="index.html">回首頁</a></p>
+
+<script type="text/lee">
+structure Item where
+  text : String
+  done : Bool
+
+def init : List Item := [⟨"看懂這一頁的 Lee 程式", false⟩, ⟨"打開 leebrowser", true⟩]
+
+-- 按鈕的 onclick 是程式裡的名稱，data-value 告訴它是第幾項
+def row (p : Nat × Item) : String :=
+  let (i, it) := p
+  let mark := if it.done then " checked" else ""
+  let cls := if it.done then "done" else ""
+  s!"<li><input type=\"checkbox\" data-value=\"{i}\" onchange=\"toggle\"{mark}>" ++
+  s!"<span class=\"{cls}\">{esc it.text}</span><button data-value=\"{i}\" onclick=\"remove\">刪除</button></li>"
+
+def draw : Page (List Item) Unit := do
+  let items ← get
+  setHtml "list" (String.join (items.enum.map row))
+  setText "left" s!"還有 {(items.filter (fun it => !it.done)).length} 項"
+
+def add : Page (List Item) Unit := do
+  let text ← field "new"
+  if text.trim != "" then
+    modify (· ++ [⟨text.trim, false⟩])
+    setValue "new" ""
+    draw
+
+def toggle : Page (List Item) Unit := do
+  let i ← value
+  modify (List.mapIdx (fun j it => if toString j == i then { it with done := !it.done } else it))
+  draw
+
+def remove : Page (List Item) Unit := do
+  let i ← value
+  modify (fun items => (items.enum.filter (fun p => toString p.1 != i)).map (·.2))
+  draw
+</script>

@@ -1,0 +1,13 @@
+[package]
+name = "leepage"
+version = "0.1.0"
+edition = "2021"
+description = "Runs the Lee program of a web page for leebrowser: checked, compiled and kept to pure functions"
+license = "MIT"
+publish = false
+
+[dependencies]
+lee-core = "2"
+lee-syntax = "2"
+lee-elab = "2"
+lee-vm = "2"

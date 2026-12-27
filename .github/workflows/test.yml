@@ -1,0 +1,26 @@
+name: test
+on: [push, pull_request]
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: leebrowser }
+      - uses: actions/checkout@v4
+        with: { repository: ccc-lee/leegui, path: leegui }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/lee
+            ~/.cargo/registry
+            leegui/native/target
+            leebrowser/native/target
+          key: ${{ runner.os }}-${{ hashFiles('leebrowser/native/Cargo.lock', 'leegui/native/Cargo.lock') }}
+      - run: command -v lee || cargo install lee
+      - run: lee --version; sh build.sh
+        working-directory: leebrowser
+      - run: lee test
+        working-directory: leebrowser
+      - run: sh tests/ui.sh
+        working-directory: leebrowser

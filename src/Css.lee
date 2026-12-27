@@ -1,0 +1,114 @@
+/-! # Css: the CSS subset
+
+`Css.clean` reads a style sheet and writes back the rules it understands: `selectors { declarations }` and
+`@media`, with the properties and pseudo-classes listed here. `Css.declarations` does the same for `style="…"`.
+Laying out and painting is the WebView's work. -/
+
+namespace Css
+
+/-- The properties, besides custom ones (`--accent: teal`, `var(--accent)`). -/
+def properties : List String :=
+  ("color background background-color opacity font font-family font-size font-style font-weight line-height " ++
+   "letter-spacing text-align text-decoration text-transform text-overflow vertical-align white-space overflow-wrap " ++
+   "list-style list-style-type margin margin-top margin-right margin-bottom margin-left margin-inline margin-block " ++
+   "padding padding-top padding-right padding-bottom padding-left padding-inline padding-block " ++
+   "border border-top border-right border-bottom border-left border-color border-style border-width border-radius " ++
+   "border-collapse border-spacing outline outline-offset box-shadow box-sizing width min-width max-width height " ++
+   "min-height max-height aspect-ratio overflow overflow-x overflow-y display visibility position top right bottom " ++
+   "left inset z-index float clear flex flex-direction flex-wrap flex-grow flex-shrink flex-basis order gap row-gap " ++
+   "column-gap justify-content justify-items justify-self align-content align-items align-self place-items " ++
+   "place-content grid grid-template-columns grid-template-rows grid-template-areas grid-area grid-column grid-row " ++
+   "grid-auto-flow grid-auto-rows transform transition cursor user-select accent-color color-scheme " ++
+   "content object-fit columns").words
+
+def pseudos : List String :=
+  ("hover focus focus-visible focus-within active visited link checked disabled enabled empty root first-child " ++
+   "last-child only-child first-of-type last-of-type nth-child nth-last-child nth-of-type not is where has " ++
+   "before after placeholder marker selection invalid valid open").words
+
+partial def stripComments (s : String) : String :=
+  match s.splitOn "/*" with
+  | [] => ""
+  | first :: rest => first ++ String.join (rest.map (fun part =>
+      match part.splitOn "*/" with
+      | _ :: after => " " ++ "*/".intercalate after
+      | [] => ""))
+
+def bad (s : String) (words : List String) : Bool :=
+  let l := s.toLower
+  words.any (fun w => w.isInfixOf l)
+
+/-- A value may not load anything (`url`, `image-set`) nor hide something behind an escape. -/
+def value? (v : String) : Option String :=
+  let v := v.trim
+  if v.isEmpty || bad v ["url(", "image-set(", "src(", "element(", "\\", "@", "<", "{", "}", ";"] then none else some v
+
+/-- `a: b; c: d`, the known ones. -/
+def declarations (s : String) : String :=
+  "; ".intercalate ((s.splitOn ";").filterMap (fun d =>
+    match d.splitOn ":" with
+    | name :: v@(_ :: _) =>
+      let name := name.trim
+      let custom := name.startsWith "--" && name.all (fun c => c.isAlphanum || c == '-' || c == '_')
+      let name := if custom then name else name.toLower
+      if custom || properties.contains name then (value? (":".intercalate v)).map (fun v => name ++ ": " ++ v)
+      else none
+    | _ => none))
+
+def identChar (c : Char) : Bool := c.isAlphanum || c == '-' || c == '_' || c.toNat > 127
+
+/-- One selector (or list) with `html`, `body` and `:root` meaning the page; `none` if it uses something else. -/
+partial def selector (cs : List Char) (prev : Char) (acc : String) : Option String :=
+  match cs with
+  | [] => some acc
+  | c :: rest =>
+    if identChar c then
+      let (w, r) := cs.span identChar
+      let w := String.mk w
+      if prev == ':' then
+        if w.toLower == "root" then selector r 'x' (acc.dropRight 1 ++ "lee-body")
+        else if pseudos.contains w.toLower then selector r 'x' (acc ++ w)
+        else none
+      else if (prev == ' ' || prev == '(') && (w.toLower == "body" || w.toLower == "html") then
+        selector r 'x' (acc ++ "lee-body")
+      else selector r 'x' (acc ++ w)
+    else if " \n\t\r>+~,*.#:()[]=\"'^$|".contains c then
+      let c' := if c.isWhitespace || c == '>' || c == '+' || c == '~' || c == ',' then ' ' else c
+      selector rest c' (acc.push (if c.isWhitespace then ' ' else c))
+    else none
+
+/-- The text up to the `}` that closes the block opened just before, and what follows it. -/
+partial def block (cs acc : List Char) (depth : Nat) : List Char × List Char :=
+  match cs with
+  | [] => (acc.reverse, [])
+  | '{' :: rest => block rest ('{' :: acc) (depth + 1)
+  | '}' :: rest => if depth == 0 then (acc.reverse, rest) else block rest ('}' :: acc) (depth - 1)
+  | c :: rest => block rest (c :: acc) depth
+
+partial def rules (cs : List Char) (acc : List String) : List String :=
+  let cs := cs.dropWhile (·.isWhitespace)
+  match cs with
+  | [] => acc.reverse
+  | _ =>
+    let (head, rest) := cs.span (fun c => c != '{' && c != ';')
+    let h := (String.mk head).trim
+    match rest with
+    | '{' :: body =>
+      let (inner, after) := block body [] 0
+      let rule :=
+        if h.toLower.startsWith "@media" then
+          let q := h.drop 6
+          if q.all (fun c => identChar c || " \n():,.<>=/".contains c) then
+            some ("@media" ++ q ++ " { " ++ " ".intercalate (rules inner []) ++ " }")
+          else none
+        else if h.startsWith "@" then none
+        else (selector h.data ' ' "").map (fun s =>
+          -- `html body` is the page too
+          let s := s.replace "lee-body > lee-body" "lee-body"
+          s.replace "lee-body lee-body" "lee-body" ++ " { " ++ declarations (String.mk inner) ++ " }")
+      rules after (match rule with | some r => r :: acc | none => acc)
+    | _ => rules (rest.drop 1) acc
+
+def clean (s : String) : String := "\n".intercalate (rules (stripComments s).data [])
+
+end Css

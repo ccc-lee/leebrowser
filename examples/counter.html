@@ -1,0 +1,27 @@
+<!doctype html>
+<title>Counter</title>
+<style>
+  body { text-align: center; font-family: system-ui, sans-serif }
+  #n { font-size: 5rem; margin: 1rem; color: teal }
+</style>
+
+<h1>Counter</h1>
+<p id="n">0</p>
+<button onclick="add 1">+1</button>
+<button onclick="add 10">+10</button>
+<button onclick="reset">reset</button>
+
+<script type="text/lee">
+def init : Nat := 0
+
+def show' : Page Nat Unit := do
+  setText "n" (toString (← get))
+
+def add (k : Nat) : Page Nat Unit := do
+  modify (· + k)
+  show'
+
+def reset : Page Nat Unit := do
+  set 0
+  show'
+</script>

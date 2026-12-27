@@ -1,0 +1,29 @@
+<!doctype html>
+<title>溫度換算</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  p { display: flex; gap: .5rem; align-items: center }
+  input { width: 8rem }
+</style>
+
+<h1>溫度換算</h1>
+<p><input id="c" type="text" value="25" oninput="fromC"> °C = <input id="f" type="text" value="77" oninput="fromF"> °F</p>
+<p><a href="index.html">回首頁</a></p>
+
+<script type="text/lee">
+def number (s : String) : Option Float :=
+  let (sign, digits) := if s.startsWith "-" then (-1.0, s.drop 1) else (1.0, s)
+  match digits.splitOn "." with
+  | [a] => a.toNat?.map (fun n => sign * n.toFloat)
+  | [a, b] => (a ++ b).toNat?.map (fun n => sign * n.toFloat / (10 ^ b.length).toFloat)
+  | _ => none
+
+-- 沒有 init 的程式沒有狀態，型別是 Page Unit Unit
+def convert (to : String) (f : Float → Float) : Page Unit Unit := do
+  match number (← value).trim with
+  | some x => setValue to (toString (Float.round (f x * 10.0) / 10.0))
+  | none => setValue to "?"
+
+def fromC : Page Unit Unit := convert "f" (fun c => c * 1.8 + 32.0)
+def fromF : Page Unit Unit := convert "c" (fun f => (f - 32.0) / 1.8)
+</script>

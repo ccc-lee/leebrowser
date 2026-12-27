@@ -1,0 +1,70 @@
+<!doctype html>
+<title>貪食蛇</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  body { text-align: center }
+  #board { display: grid; grid-template-columns: repeat(20, 1rem); justify-content: center; gap: 1px }
+  #board i { height: 1rem; background: #eef2f6; border-radius: 3px }
+  #board .s { background: var(--accent) }
+  #board .f { background: #e11d48 }
+</style>
+
+<body onload="draw" ontick="move" tick="140" onkeydown="turn">
+<h1>貪食蛇</h1>
+<p id="score">方向鍵控制，空白鍵重來</p>
+<div id="board"></div>
+<p><a href="index.html">回首頁</a></p>
+
+<script type="text/lee">
+abbrev Cell := Nat × Nat
+
+structure Game where
+  snake : List Cell
+  dir : String
+  food : Cell
+  seed : Nat
+  over : Bool
+
+def init : Game := ⟨[(5, 10), (4, 10), (3, 10)], "ArrowRight", (12, 10), 7, false⟩
+
+def draw : Page Game Unit := do
+  let g ← get
+  let cell (x y : Nat) : String :=
+    if g.snake.contains (x, y) then "<i class=s></i>" else if g.food == (x, y) then "<i class=f></i>" else "<i></i>"
+  setHtml "board" (String.join ((List.range 20).flatMap (fun y => (List.range 20).map (fun x => cell x y))))
+  let score := s!"得分 {g.snake.length - 3}"
+  setText "score" (if g.over then score ++ "，撞到了。空白鍵重來" else score)
+
+-- 座標從 1 開始算，所以走出左邊和上邊會是 0
+def ahead (dir : String) (c : Cell) : Option Cell :=
+  let (x, y) := (c.1 + 1, c.2 + 1)
+  let (x, y) := match dir with
+    | "ArrowLeft" => (x - 1, y)
+    | "ArrowRight" => (x + 1, y)
+    | "ArrowUp" => (x, y - 1)
+    | _ => (x, y + 1)
+  if x == 0 || y == 0 || x > 20 || y > 20 then none else some (x - 1, y - 1)
+
+def move : Page Game Unit := do
+  let g ← get
+  if !g.over then
+    match ahead g.dir (g.snake.headD (0, 0)) with
+    | none => set { g with over := true }
+    | some c =>
+      if g.snake.contains c then set { g with over := true }
+      else if c == g.food then
+        -- 沒有亂數可用，自己算下一個
+        let seed := (g.seed * 1103515245 + 12345) % 2147483648
+        set { g with snake := c :: g.snake, seed := seed, food := (seed / 65536 % 20, seed / 1024 % 20) }
+      else set { g with snake := c :: g.snake.dropLast }
+    draw
+
+def turn : Page Game Unit := do
+  let g ← get
+  let k ← key
+  let back := [("ArrowLeft", "ArrowRight"), ("ArrowRight", "ArrowLeft"), ("ArrowUp", "ArrowDown"), ("ArrowDown", "ArrowUp")]
+  if k == " " then
+    set { init with seed := g.seed }
+    draw
+  else if (back.lookup k).isSome && back.lookup k != some g.dir then set { g with dir := k }
+</script>

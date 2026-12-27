@@ -1,0 +1,14 @@
+-- expect: lee-body { --accent: teal; color: red }
+-- expect: lee-body, .body#html > a:hover::before { content: 'a:b' }
+-- expect: p { color: var(--accent) }
+-- expect: @media (max-width: 40rem) { p { color: blue } }
+-- expect: li:nth-child(2n+1), a[href^="http"] { font: 1rem/1.5 system-ui, sans-serif }
+-- expect: color: red; --x: 1px
+import Css
+
+def main : IO Unit := do
+  IO.println (Css.clean ("/* x */ @import url(a.css); :root{--accent: teal; color:red;}" ++
+    "html body, .body#html > a:hover::before{ content:'a:b'; background:url(x) }" ++
+    "p{color:var(--accent);behavior:x;color:r\\65 d} :host{color:red} @media (max-width: 40rem){ p{color:blue} }" ++
+    "@font-face{src:url(x)} li:nth-child(2n+1), a[href^=\"http\"]{font:1rem/1.5 system-ui, sans-serif}"))
+  IO.println (Css.declarations "Color: red; background: URL(javascript:1); --x: 1px")

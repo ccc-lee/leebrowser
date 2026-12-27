@@ -1,0 +1,87 @@
+/-! # Page: what a page's Lee program can do
+
+A handler is a value of type `Page σ Unit`, where `σ` is the page's own state (`def init : σ := …`; without it, `Unit`).
+It is a pure function: given the state and the event it computes the next state and a list of changes to the page, which
+the browser then checks and makes. There is no `IO` here, so there is no way to a file, a process or the network. -/
+
+namespace Page
+
+/-- What a handler sees and leaves. -/
+structure Env (σ : Type) where
+  state : σ
+  key : String
+  value : String
+  /-- The form fields that have an `id`, with their values. -/
+  fields : List (String × String)
+  /-- The changes to the page, latest first. -/
+  changes : List String
+
+end Page
+
+def Page (σ α : Type) : Type := Page.Env σ → α × Page.Env σ
+
+namespace Page
+
+def run {σ α : Type} (p : Page σ α) (e : Env σ) : α × Env σ unfolding Page := p e
+def mk {σ α : Type} (f : Env σ → α × Env σ) : Page σ α unfolding Page := f
+
+instance {σ : Type} : Monad (Page σ) :=
+  ⟨fun a => mk (fun e => (a, e)), fun p f => mk (fun e => let r := p.run e; (f r.1).run r.2)⟩
+
+/-! ## State -/
+
+def get {σ : Type} : Page σ σ := mk (fun e => (e.state, e))
+def set {σ : Type} (s : σ) : Page σ Unit := mk (fun e => ((), { e with state := s }))
+def modify {σ : Type} (f : σ → σ) : Page σ Unit := mk (fun e => ((), { e with state := f e.state }))
+
+/-! ## The event and the form -/
+
+/-- The key of a `keydown` event (`"Enter"`, `"ArrowUp"`, `"a"`). -/
+def key {σ : Type} : Page σ String := mk (fun e => (e.key, e))
+/-- The `data-value` or the value of the element with the handler (`"true"`/`"false"` for a checkbox). -/
+def value {σ : Type} : Page σ String := mk (fun e => (e.value, e))
+/-- The value of the form field with this `id`, `""` without one. -/
+def field {σ : Type} (id : String) : Page σ String := mk (fun e => ((e.fields.lookup id).getD "", e))
+
+/-! ## Changes to the page -/
+
+/-- The parts of a message are separated by U+001F, messages by U+001E: neither can come in a part. -/
+def part (s : String) : String := String.mk (s.data.filter (fun c => c != '\u{1f}' && c != '\u{1e}'))
+
+def change {σ : Type} (parts : List String) : Page σ Unit :=
+  mk (fun e => ((), { e with changes := "\u{1f}".intercalate (parts.map part) :: e.changes }))
+
+def setText {σ : Type} (id text : String) : Page σ Unit := change ["text", id, text]
+/-- The content of an element as HTML, cleaned as the page itself is. Use `esc` for text from users. -/
+def setHtml {σ : Type} (id html : String) : Page σ Unit := change ["html", id, html]
+def setAttr {σ : Type} (id name value : String) : Page σ Unit := change ["attr", id, name, value]
+def removeAttr {σ : Type} (id name : String) : Page σ Unit := change ["unattr", id, name]
+def setValue {σ : Type} (id value : String) : Page σ Unit := change ["attr", id, "value", value]
+def focus {σ : Type} (id : String) : Page σ Unit := change ["focus", id]
+/-- Opens another page. -/
+def go {σ : Type} (url : String) : Page σ Unit := change ["go", url]
+/-- A line on the terminal the browser was started from. -/
+def log {σ : Type} (s : String) : Page σ Unit := change ["log", s]
+
+/-- Text as HTML. -/
+def esc (s : String) : String :=
+  s.replace "&" "&amp;" |>.replace "<" "&lt;" |>.replace ">" "&gt;" |>.replace "\"" "&quot;"
+
+/-! ## Serving events (called by `native/`) -/
+
+def pairs : List String → List (String × String)
+  | k :: v :: rest => (k, v) :: pairs rest
+  | _ => []
+
+/-- Runs one handler: the event is `number, key, value, id₁, value₁, …`. -/
+def step {σ : Type} (handlers : List (Page σ Unit)) (s : σ) (event : String) : σ × String :=
+  match event.splitOn "\u{1f}" with
+  | n :: k :: v :: fields =>
+    match handlers.get? (n.toNat?.getD handlers.length) with
+    | some h =>
+      let e := (h.run ⟨s, k, v, pairs fields, []⟩).2
+      (e.state, "\u{1e}".intercalate e.changes.reverse)
+    | none => (s, "")
+  | _ => (s, "")
+
+end Page

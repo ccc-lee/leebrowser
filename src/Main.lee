@@ -1,0 +1,282 @@
+import leegui
+import Html
+import Css
+import Fetch
+import Script
+
+/-! # leebrowser: HTML + CSS + Lee
+
+`lee run -- PAGE` opens a file or an address. Lee fetches the page, parses it, keeps what is in the subset
+(`Html`, `Css`), runs its Lee program in a process of its own (`Script`) and hands clean HTML and CSS to the
+window (`Shell`), which draws them. -/
+
+/-- What is open now. -/
+structure Tab where
+  url : Url := default
+  handlers : List String := []
+  script : Option Net.Socket := none
+  back : List Url := []
+  forward : List Url := []
+
+/-! ## The window's page: a tool bar and the place where pages are drawn -/
+
+def shell : String :=
+  "<!doctype html><html><head><meta charset=\"utf-8\"><title>leebrowser</title>
+<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-leebrowser'; style-src 'unsafe-inline'; img-src http: https: data:; connect-src ipc: http://ipc.localhost\">
+<style>
+html,body{height:100%;margin:0} body{display:flex;flex-direction:column;font:14px system-ui,sans-serif}
+#bar{display:flex;gap:4px;padding:6px;background:#e8eaee;border-bottom:1px solid #c5cad3}
+#bar button{width:32px;border:0;border-radius:6px;background:none;font-size:16px;color:#222} #bar button:hover{background:#d3d7de}
+#bar button:disabled{color:#aaa;background:none} #address{flex:1;padding:5px 10px;border:1px solid #c5cad3;border-radius:6px;font:inherit;color:#111;background:#fff}
+#page{flex:1;overflow:auto;contain:strict;background:#fff;color:#000;font:16px/1.4 system-ui,sans-serif}
+#page.busy{cursor:progress}
+#note{padding:6px 10px;background:#fde8e8;color:#8a1c1c;white-space:pre-wrap;font:12px ui-monospace,monospace;max-height:30%;overflow:auto} #note:empty{display:none}
+</style></head><body>
+<form id=\"bar\"><button type=\"button\" id=\"back\">←</button><button type=\"button\" id=\"forward\">→</button><button type=\"button\" id=\"reload\">↻</button><input id=\"address\" spellcheck=\"false\" autocapitalize=\"off\"></form>
+<div id=\"page\"></div><div id=\"note\"></div>
+<script nonce=\"leebrowser\">
+" ++ GUI.leeCallScript ++ "
+const $ = id => document.getElementById(id), page = $('page').attachShadow({ mode: 'open' });
+let timer = 0, waiting = false;
+function show(title, url, css, html, back, forward) {
+  clearInterval(timer);
+  document.title = title; $('address').value = url; $('note').textContent = $('page').className = '';
+  $('back').disabled = !back; $('forward').disabled = !forward;
+  const own = document.createElement('style'), theirs = document.createElement('style');
+  own.textContent = 'lee-body{display:block;margin:8px;min-height:calc(100% - 16px)} [hidden]{display:none!important}';
+  theirs.textContent = css;
+  page.innerHTML = html; page.prepend(own, theirs);
+  $('page').scrollTop = 0; jump(url.split('#')[1]);
+}
+function jump(id) { if (id) page.getElementById(decodeURIComponent(id))?.scrollIntoView(); }
+function note(text) { $('page').className = ''; $('note').textContent += ($('note').textContent ? '\\n' : '') + text; }
+// The page's program is ready: `onload`, then `ontick` every `tick` milliseconds.
+function ready() {
+  $('page').className = '';
+  const body = page.querySelector('lee-body');
+  fire('load', body);
+  if (body?.dataset.ontick) timer = setInterval(() => { if (!waiting) fire('tick', body); }, Math.max(16, body.getAttribute('tick') || 1000));
+}
+const valueOf = el => /^(checkbox|radio)$/.test(el.type) ? String(el.checked) : String(el.value ?? '');
+async function fire(type, el, key = '') {
+  const handler = el?.dataset['on' + type];
+  if (handler === undefined) return;
+  const fields = [...page.querySelectorAll('input[id],select[id],textarea[id]')].flatMap(f => [f.id, valueOf(f)]);
+  waiting = true;
+  await leeCall('event', [handler, key, el.dataset.value ?? valueOf(el), ...fields].map(s => s.replace(/[\\x1e\\x1f]/g, '')).join('\\x1f'));
+  waiting = false;
+}
+function setAttr(id, name, value) {
+  const el = page.getElementById(id);
+  if (!el) return;
+  if (name === 'value' && 'value' in el) el.value = value;
+  else if (name === 'checked') el.checked = value !== 'false';
+  else el.setAttribute(name, value);
+}
+function removeAttr(id, name) { const el = page.getElementById(id); if (name === 'checked') el.checked = false; else el?.removeAttribute(name); }
+for (const type of ['click', 'input', 'change', 'submit'])
+  page.addEventListener(type, e => {
+    const link = type === 'click' && e.target.closest('a[href]'), el = e.target.closest(`[data-on${type}]`);
+    if (type === 'submit' || link) e.preventDefault();
+    fire(type, el);
+    if (link) { const to = link.getAttribute('href'); if (to[0] === '#') jump(to.slice(1)); else leeCall('go', to); }
+  });
+document.addEventListener('keydown', e => {
+  const at = e.composedPath()[0];
+  if (at === $('address') || e.metaKey || e.ctrlKey) return;
+  const el = at.closest?.('[data-onkeydown]') ?? page.querySelector('lee-body[data-onkeydown]');
+  if (el && /^(Arrow| $)/.test(e.key) && !/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(at.tagName)) e.preventDefault();
+  fire('keydown', el, e.key);
+});
+$('bar').onsubmit = e => { e.preventDefault(); $('address').blur(); leeCall('open', $('address').value); };
+for (const b of ['back', 'forward', 'reload']) $(b).onclick = () => leeCall(b);
+leeCall('start');
+</script></body></html>"
+
+def call (f : String) (args : List String) : String :=
+  f ++ "(" ++ ", ".intercalate (args.map GUI.jsString) ++ ");"
+
+/-! ## Drawing -/
+
+/-- The images of a page in a file, as `data:` addresses: the window itself cannot read files. -/
+def localImages (base : Url) (ns : List Node) : IO (List (String × String)) := do
+  if base.scheme != "file" then return []
+  let mut out : List (String × String) := []
+  for img in Html.find "img" ns do
+    let src := Html.attr img "src"
+    match Fetch.resolve base src with
+    | some u =>
+      if u.scheme == "file" then
+        match ← Fetch.dataUri u with
+        | some d => out := (src, d) :: out
+        | none => pure ()
+    | none => pure ()
+  return out
+
+/-- What becomes of the attributes that lead somewhere: handlers turn into their number, addresses are
+resolved, `style` is cleaned. -/
+def check (tab : Tab) (images : List (String × String)) : Html.Check := fun name v =>
+  if name.startsWith "on" then (tab.handlers.indexOf? v.trim).map toString
+  else if name == "href" then
+    if v.startsWith "#" then some v else (Fetch.resolve tab.url v).map toString
+  else if name == "src" then
+    match images.lookup v with
+    | some d => some d
+    | none => (Fetch.resolve tab.url v).bind (fun u => if Fetch.web u then some (toString u) else none)
+  else if name == "style" then some (Css.declarations v)
+  else some v
+
+def draw (tab : Tab) (ns : List Node) : IO String := do
+  let images ← localImages tab.url ns
+  return String.join (ns.map (Html.render (check tab images)))
+
+/-! ## Changes that a page's program asks for -/
+
+/-- The JavaScript for one change, and the address to go to if it is that. -/
+def change (tab : Tab) (parts : List String) : IO (String × Option Url) := do
+  match parts with
+  | ["text", id, s] => return (s!"page.getElementById({GUI.jsString id})?.replaceChildren({GUI.jsString s});", none)
+  | ["html", id, s] =>
+    let html ← draw tab (Html.parse s)
+    return ("{ const el = page.getElementById(" ++ GUI.jsString id ++ "); if (el) el.innerHTML = " ++
+      GUI.jsString html ++ "; }", none)
+  | ["attr", id, name, v] =>
+    if !Html.attrNames.contains name || name == "type" then return ("", none)
+    match check tab [] name v with
+    | some v => return (call "setAttr" [id, name, v], none)
+    | none => return ("", none)
+  | ["unattr", id, name] => return (call "removeAttr" [id, name], none)
+  | ["focus", id] => return (s!"page.getElementById({GUI.jsString id})?.focus();", none)
+  | ["go", href] => return ("", Fetch.resolve tab.url href)
+  | ["log", s] =>
+    IO.println ("page: " ++ String.mk (s.data.filter (fun c => c.toNat ≥ 32 || c == '\n')))
+    return ("", none)
+  | _ => return ("", none)
+
+/-! ## Opening a page -/
+
+def problem (title why : String) : List Node :=
+  Html.parse s!"<body><h1>{Html.escape title}</h1><p>{Html.escape why}</p></body>"
+
+/-- The document at `u`: an image and plain text get a page of their own. -/
+def document (u : Url) : IO (Url × List Node) := do
+  match ← Fetch.get u with
+  | .error e => return (u, problem "Cannot open this page" e)
+  | .ok r =>
+    if r.mime.startsWith "text/html" then return (r.url, Html.parse r.text)
+    else if r.mime.startsWith "image/" then return (r.url, [.elem "img" [("src", toString r.url)] []])
+    else if r.mime.startsWith "text/" then return (r.url, [.elem "pre" [] [.text r.text]])
+    else return (r.url, problem "Cannot show this" ("Its type is " ++ r.mime))
+
+/-- The text of the elements `ns`, each either inside it or at the address in the attribute `src`. -/
+def sources (base : Url) (src : String) (ns : List Node) : IO String := do
+  let mut out : List String := []
+  for n in ns do
+    match Html.attr n src with
+    | "" => out := Html.innerText n :: out
+    | href =>
+      match Fetch.resolve base href with
+      | some u =>
+        match ← Fetch.get u with
+        | .ok r => out := r.text :: out
+        | .error e => GUI.eval (call "note" [href ++ ": " ++ e])
+      | none => GUI.eval (call "note" [href ++ ": not a page's to open"])
+  return "\n".intercalate out.reverse
+
+/-- Every `on…` attribute that is drawn. -/
+partial def handlersOf (n : Node) : List String :=
+  match n with
+  | .text _ => []
+  | .elem tag ats ks =>
+    if Html.dropTags.contains tag then [] else
+    ats.filterMap (fun a => if a.1.startsWith "on" && Html.events.contains (a.1.drop 2) then some a.2.trim else none)
+      ++ ks.flatMap handlersOf
+
+/-- Shows the page at `u`; `tab` has the history to keep. -/
+def load (tab : IO.Ref Tab) (u : Url) (back forward : List Url) : IO Unit := do
+  match (← tab.get).script with
+  | some s => s.close
+  | none => pure ()
+  let (u, ns) ← document u
+  let title := ((Html.find "title" ns).head?.map Html.innerText).getD (toString u)
+  let sheets := (Html.find "style" ns) ++
+    (Html.find "link" ns).filter (fun n => (Html.attr n "rel").toLower == "stylesheet")
+  let scripts := (Html.find "script" ns).filter (fun n => (Html.attr n "type").toLower == "text/lee")
+  let body := match Html.find "body" ns with
+    | b :: _ => b
+    | [] => Node.elem "body" [] ns
+  let css ← sources u "href" sheets
+  let source ← sources u "src" scripts
+  let handlers := if scripts.isEmpty then [] else (handlersOf body ++ Script.definedIn source).eraseDups
+  let t : Tab := { url := u, handlers := handlers, script := none, back := back, forward := forward }
+  tab.set t
+  let html ← draw t [body]
+  GUI.setTitle (title.trim ++ " - leebrowser")
+  GUI.eval ("show(" ++ ", ".intercalate ([title, toString u, Css.clean css, html].map GUI.jsString) ++
+    s!", {!back.isEmpty}, {!forward.isEmpty});")
+  if !handlers.isEmpty then
+    GUI.eval "$('page').className = 'busy';"
+    match ← Script.start source handlers with
+    | .ok s =>
+      tab.set { t with script := some s }
+      GUI.eval "ready();"
+    | .error e =>
+      IO.eprintln e
+      GUI.eval (call "note" [e])
+
+def visit (tab : IO.Ref Tab) (u : Url) : IO Unit := do
+  let t ← tab.get
+  load tab u (if t.url.scheme.isEmpty then [] else t.url :: t.back) []
+
+def openAddress (tab : IO.Ref Tab) (s : String) : IO Unit := do
+  match ← Fetch.address s with
+  | some u => visit tab u
+  | none => GUI.eval (call "note" ["not an address or a file: " ++ s])
+
+/-- Runs the handler of an event and makes the changes it asks for. -/
+def event (tab : IO.Ref Tab) (e : String) : IO Unit := do
+  let t ← tab.get
+  match t.script with
+  | none => pure ()
+  | some s =>
+    match ← Script.ask s e 5000 with
+    | none =>
+      s.close
+      tab.set { t with script := none }
+      GUI.eval (call "note" ["Lee: the page's program was stopped (too long or too much memory)"])
+    | some "" => pure ()
+    | some changes =>
+      let mut js : List String := []
+      let mut to : Option Url := none
+      for c in changes.splitOn "\u{1e}" do
+        let (j, u) ← change t (c.splitOn "\u{1f}")
+        js := j :: js
+        if u.isSome then to := u
+      GUI.eval (String.join js.reverse)
+      match to with
+      | some u => visit tab u
+      | none => pure ()
+
+def main (args : List String) : IO Unit := do
+  let tab ← IO.mkRef ({} : Tab)
+  GUI.run { title := "leebrowser", html := shell } fun cmd arg => do
+    let t ← tab.get
+    match cmd with
+    | "start" => openAddress tab (args.headD "examples/index.html")
+    | "open" => openAddress tab arg
+    | "go" =>
+      match Fetch.resolve t.url arg with
+      | some u => visit tab u
+      | none => pure ()
+    | "back" =>
+      match t.back with
+      | u :: rest => load tab u rest (t.url :: t.forward)
+      | [] => pure ()
+    | "forward" =>
+      match t.forward with
+      | u :: rest => load tab u (t.url :: t.back) rest
+      | [] => pure ()
+    | "reload" => load tab t.url t.back t.forward
+    | "event" => event tab arg
+    | _ => pure ()
+    return ""
