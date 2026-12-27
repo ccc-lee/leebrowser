@@ -12,5 +12,6 @@ await until(() => $('tabs').textContent.includes('a.txt'));
 const back = p.querySelector('textarea').value + ' ' + $('tabs').textContent.trim().slice(-1);
 await open('then.txt'); const disk = p.activeElement.value;
 await open('a.txt'); mod('s'); await until(() => $('note').textContent.includes('存好了')); await sleep(300);
-p.activeElement.setSelectionRange(5, 5); insert('?');                // closed at once: `unload` still keeps it
-leeguiTestDone(`disk: ${disk} | ${back} | saved ${$('tabs').textContent.trim()[5]}${bad()}`);
+const saved = $('tabs').textContent.trim()[5];
+p.activeElement.setSelectionRange(5, 5); insert('?'); await sleep(100);  // then closed: `unload` keeps it
+leeguiTestDone(`disk: ${disk} | ${back} | saved ${saved}${bad()}`);
