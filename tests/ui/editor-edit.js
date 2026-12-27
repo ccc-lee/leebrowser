@@ -1,5 +1,5 @@
 // --folder @ apps/editor/index.html
-// def f :=|  let 中文 := "😀x"|  g 1 | Main.lee ● > ✕ | 第 3 行，第 6 欄 | k f / k s | 4 rows | undo: true | a.lee:3 crlf:3 +x drafts:0
+// def f :=|  let 中文 := "😀x"|  g 1 | Main.lee ● > ✕ | 第 3 行，第 6 欄 | k f / k s | 4 rows | a.lee:3 crlf:3 +x drafts:0
 // $ mkdir src; printf 'def f :=\r\n' > src/Main.lee; chmod +x src/Main.lee
 // > printf ' | a.lee:%s crlf:%s %s drafts:%s' $(grep -c '' src/Main.lee) $(grep -c "$(printf '\r')" src/Main.lee) $(test -x src/Main.lee && echo +x) $(ls .editor-drafts 2>/dev/null | wc -l)
 const button = (box, path) => [...$(box).querySelectorAll('button')].find(b => b.dataset.value === path);
@@ -17,7 +17,6 @@ const text = t.value.trimEnd().replaceAll('\n', '|'), before = $('tabs').textCon
 const classes = [...$('p1').children].slice(0, 2).map(r => [...r.querySelectorAll('i')].map(i => i.className).join(' '));
 mod('s'); await until(() => $('note').textContent.includes('存好了')); await sleep(300);
 const place = $('place').textContent, same = [...$('p1').children].map(r => r.textContent).join('\n') === t.value;
-const now = t.value; t.setSelectionRange(0, 0); insert('!'); await sleep(200); document.execCommand('undo'); await sleep(200);
 mod('s'); await sleep(500);
 leeguiTestDone(`${text} | ${before.replace('●', ' ●')} > ${$('tabs').textContent.slice(-1)} | ${place} | ${classes.join(' / ')} | ` +
-  `${same ? $('p1').children.length : 'other'} rows | undo: ${t.value === now}${bad()}`);
+  `${same ? $('p1').children.length : 'other'} rows${bad()}`);

@@ -66,6 +66,7 @@ folder and comes back the next time.
 ```sh
 lee test                                   # HTML, CSS, addresses, and what a page's program may not do
 sh tests/ui.sh                             # drives the built browser in a real window
+sh tests/keys.sh                           # macOS: real key presses in the editor (do not type meanwhile)
 ```
 
 ## Documentation

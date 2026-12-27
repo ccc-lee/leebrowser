@@ -219,7 +219,7 @@ def add (k : Nat) : Page Nat Unit := do
 
 ## `apps/editor`
 
-編輯器是一個普通的網頁：`index.html`、`editor.css`、`highlight.lee`（上色）、`editor.lee`（其他）。
+編輯器是一個普通的網頁：`index.html`、`editor.css`、`highlight.lee`（上色）、`editor.lee`（其他）。`tests/ui/editor-*.js` 在視窗裡操作它，`tests/keys.sh` 在 macOS 上用真的按鍵（⌘P、⌘S、⌘/、⌘Z、⌘W、⌘Q）。沒有測過的：macOS 上的中文輸入法。
 
 - **畫面**：`textarea` 的字是透明的，底下疊一層上了顏色的字，所以游標、選取、復原和輸入法都是系統原來的。
 - **速度**：打一個字時，程式比出哪幾行變了，只重畫那幾行。打開檔案時先畫沒有顏色的字，再一次 100 行上色。

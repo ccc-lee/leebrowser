@@ -66,6 +66,7 @@ sh build.sh                                # leegui 的原生函式庫、網頁�
 ```sh
 lee test                                   # HTML、CSS、網址，以及網頁程式不能做的事
 sh tests/ui.sh                             # 在真正的視窗裡操作瀏覽器
+sh tests/keys.sh                           # macOS：用真的按鍵操作編輯器（這時不要打字）
 ```
 
 ## 文件
