@@ -513,6 +513,7 @@ def onView (tab : IO.Ref Tab) (kind text : String) : IO Unit := do
   if !t.site then return ()
   match kind with
   | "started" =>
+    if t.waiting && text == "about:blank" then return ()  -- the view itself, not what was asked for
     leave tab
     tab.modify (fun t => { t with url := (Url.parse text).getD t.url, waiting := false, token := "" })
     GUI.eval (call "site" [text])
