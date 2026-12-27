@@ -1,0 +1,203 @@
+/-! # 上色：一次一行
+
+`paint m line` 把一行變成 HTML，並給出下一行開頭的 `Mode`（還在註解裡、還在 `<script>` 裡……）。 -/
+
+structure Mode where
+  lang : String
+  /-- 這種語言寫在哪一種檔案裡：`html` 的 `<script>`、`md` 的 ```。 -/
+  outer : String
+  /-- 還沒結束的區塊註解有幾層。 -/
+  depth : Nat
+  /-- 還沒結束的字串（引號）或 HTML 標籤（標籤名）。 -/
+  open' : String
+  deriving BEq
+
+instance : Inhabited Mode := ⟨⟨"", "", 0, ""⟩⟩
+
+def Mode.start (lang : String) : Mode := ⟨lang, "", 0, ""⟩
+
+structure Lang where
+  line : String := ""
+  left : String := ""
+  right : String := ""
+  nest : Bool := false
+  quotes : String := "\"'"
+  /-- 可以跨行的引號。 -/
+  long : String := ""
+  words : List String := []
+
+def cLike (words : String) : Lang := { line := "//", left := "/*", right := "*/", words := words.words }
+
+def langs : List (String × Lang) := [
+  ("lee", { line := "--", left := "/-", right := "-/", nest := true, quotes := "\"", long := "\"", words :=
+    ("abbrev axiom by calc class def deriving do else end example extends for from fun have if import in inductive " ++
+     "infix infixl infixr instance let macro match mut namespace notation opaque open partial return section show " ++
+     "structure termination_by then theorem unfolding universe unless variable where with break continue set_option " ++
+     "true false").words }),
+  ("rs", { cLike ("as async await break const continue crate dyn else enum extern false fn for if impl in let loop " ++
+     "match mod move mut pub ref return self static struct super trait true type union unsafe use where while") with
+     nest := true, quotes := "\"", long := "\"" }),
+  ("js", { cLike ("async await break case catch class const continue default delete do else export extends false " ++
+     "finally for from function if import in instanceof let new null of return static super switch this throw true " ++
+     "try typeof undefined var void while yield interface type enum") with quotes := "\"'`", long := "`" }),
+  ("c", cLike ("auto bool break case char class const continue default do double else enum extern false float for goto " ++
+     "if inline int long namespace new nullptr private public return short signed sizeof static struct switch template " ++
+     "this true typedef union unsigned using virtual void volatile while func package var type interface")),
+  ("css", { left := "/*", right := "*/" }),
+  ("json", { quotes := "\"", words := ["true", "false", "null"] }),
+  ("py", { line := "#", words := ("and as assert async await break class continue def del elif else except False " ++
+     "finally for from global if import in is lambda None nonlocal not or pass raise return True try while with " ++
+     "yield match case").words }),
+  ("sh", { line := "#", words :=
+     "if then else elif fi for in do done while until case esac function return local export set exit".words }),
+  ("toml", { line := "#", words := ["true", "false"] }),
+  ("html", { left := "<!--", right := "-->" })]
+
+def Lang.named (name : String) : Lang := (langs.lookup name).getD { quotes := "" }
+
+/-- 副檔名（或 ``` 後面的字）說的是哪一種語言。 -/
+def langOf (ext : String) : String :=
+  let e := ext.toLower
+  if (langs.lookup e).isSome then e else
+  (([("lean", "lee"), ("core", "lee"), ("rust", "rs"), ("htm", "html"), ("svg", "html"), ("xml", "html"),
+     ("mjs", "js"), ("ts", "js"), ("tsx", "js"), ("jsx", "js"), ("javascript", "js"), ("h", "c"), ("cpp", "c"),
+     ("hpp", "c"), ("cc", "c"), ("java", "c"), ("go", "c"), ("cs", "c"), ("swift", "c"), ("kt", "c"),
+     ("python", "py"), ("bash", "sh"), ("zsh", "sh"), ("yml", "toml"), ("yaml", "toml"), ("lock", "toml"),
+     ("md", "md"), ("markdown", "md")] : List (String × String)).lookup e).getD "text"
+
+def escapeTo (acc : String) (cs : List Char) : String :=
+  cs.foldl (fun acc c =>
+    if c == '<' then acc ++ "&lt;" else if c == '&' then acc ++ "&amp;" else acc.push c) acc
+
+/-- `cs` 加上顏色 `cls`。 -/
+def put (acc cls : String) (cs : List Char) : String :=
+  if cs.isEmpty then acc else escapeTo (acc ++ "<i class=" ++ cls ++ ">") cs ++ "</i>"
+
+def wordStart (c : Char) : Bool := c.isAlpha || c == '_' || c.toNat > 127
+def wordChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '\'' || c == '!' || c == '?' || c.toNat > 127
+def begins (cs : List Char) (s : String) : Bool := !s.isEmpty && s.data.isPrefixOf cs
+
+/-- 註解到哪裡：註解（倒著）、剩幾層、後面的字。 -/
+partial def comment (l : Lang) (cs acc : List Char) (depth : Nat) : List Char × Nat × List Char :=
+  match cs with
+  | [] => (acc, depth, [])
+  | c :: rest =>
+    if begins cs l.right then
+      let acc := l.right.data.reverse ++ acc
+      let rest := cs.drop l.right.length
+      if depth ≤ 1 then (acc, 0, rest) else comment l rest acc (depth - 1)
+    else if l.nest && begins cs l.left then
+      comment l (cs.drop l.left.length) (l.left.data.reverse ++ acc) (depth + 1)
+    else comment l rest (c :: acc) depth
+
+/-- 字串到哪裡：字串（倒著）、有沒有結束、後面的字。 -/
+partial def quoted (q : Char) (cs acc : List Char) : List Char × Bool × List Char :=
+  match cs with
+  | [] => (acc, false, [])
+  | '\\' :: c :: rest => quoted q rest (c :: '\\' :: acc)
+  | c :: rest => if c == q then (c :: acc, true, rest) else quoted q rest (c :: acc)
+
+/-- 後面的字該是名字的那些關鍵字。 -/
+def naming : List String := "def theorem abbrev structure inductive class opaque fn function struct enum trait mod".words
+
+mutual
+/-- 一般的程式語言。`prev` 是前一個字。 -/
+partial def code (l : Lang) (m : Mode) (cs : List Char) (prev acc : String) : String × Mode :=
+  match cs with
+  | [] => (acc, m)
+  | c :: rest =>
+    if m.outer == "html" && c == '<' && (rest.take 2 == ['/', 's']) then markup (Mode.start "html") cs acc
+    else if begins cs l.line then (put acc "c" cs, m)
+    else if begins cs l.left then
+      let (s, depth, after) := comment l (cs.drop l.left.length) l.left.data.reverse 1
+      code l { m with depth := depth } after "" (put acc "c" s.reverse)
+    else if l.quotes.contains c then
+      let (s, done, after) := quoted c rest [c]
+      let m := if !done && l.long.contains c then { m with open' := String.singleton c } else m
+      code l m after "" (put acc "s" s.reverse)
+    else if c == '\'' then
+      -- `'a'`、`'\n'`，不是 `'static`
+      match rest with
+      | '\\' :: x :: more =>
+        let (s, r) := more.span (· != '\'')
+        code l m (r.drop 1) "" (put acc "s" ('\'' :: '\\' :: x :: s ++ ['\'']))
+      | x :: '\'' :: after => code l m after "" (put acc "s" ['\'', x, '\''])
+      | _ => code l m rest "" (acc.push c)
+    else if c.isDigit then
+      let (s, after) := cs.span (fun c => c.isAlphanum || c == '.' || c == '_')
+      code l m after "" (put acc "n" s)
+    else if wordStart c then
+      let (s, after) := cs.span (fun c => wordChar c || c == '-' && m.lang == "css")
+      let w := String.mk s
+      let cls :=
+        if l.words.contains w then "k"
+        else if naming.contains prev || after.head? == some '(' then "f"
+        else if m.lang == "css" && after.head? == some ':' then "a"
+        else if c.isUpper then "t" else ""
+      code l m after w (if cls.isEmpty then escapeTo acc s else put acc cls s)
+    else code l m rest (if c == ' ' then prev else "") (escapeTo acc [c])
+
+/-- HTML。`m.open'` 不是空的，就是在標籤裡面。 -/
+partial def markup (m : Mode) (cs : List Char) (acc : String) : String × Mode :=
+  match cs with
+  | [] => (acc, m)
+  | c :: rest =>
+    if m.open'.isEmpty then
+      if begins cs "<!--" then
+        let (s, depth, after) := comment (Lang.named "html") (cs.drop 4) "<!--".data.reverse 1
+        markup { m with depth := depth } after (put acc "c" s.reverse)
+      else if c == '<' then
+        let (name, after) := rest.span (fun c => c.isAlphanum || c == '/' || c == '!' || c == '-')
+        markup { m with open' := if name.isEmpty then "" else String.mk name } after (put acc "k" ('<' :: name))
+      else
+        let (s, after) := cs.span (· != '<')
+        markup m after (escapeTo acc s)
+    else if c == '>' then
+      let inner :=
+        if m.open' == "style" then "css"
+        else if m.open' == "script" then "js"
+        else if m.open' == "script lee" then "lee" else ""
+      let acc := put acc "k" ['>']
+      if inner.isEmpty then markup { m with open' := "" } rest acc
+      else code (Lang.named inner) ⟨inner, "html", 0, ""⟩ rest "" acc
+    else if c == '"' || c == '\'' then
+      let (s, _, after) := quoted c rest [c]
+      let s := s.reverse
+      markup (if m.open' == "script" && String.mk s == "\"text/lee\"" then { m with open' := "script lee" } else m)
+        after (put acc "s" s)
+    else if wordStart c then
+      let (s, after) := cs.span (fun c => wordChar c || c == '-')
+      markup m after (put acc "a" s)
+    else markup m rest (escapeTo acc [c])
+end
+
+/-- 一行 Markdown（不在 ``` 裡面）。 -/
+partial def inline (cs : List Char) (acc : String) : String :=
+  let (s, rest) := cs.span (· != '`')
+  let acc := escapeTo acc s
+  match rest with
+  | _ :: more =>
+    let (s, _, after) := quoted '`' more ['`']
+    inline after (put acc "s" s.reverse)
+  | [] => acc
+
+def paint (m : Mode) (line : String) : String × Mode :=
+  let cs := line.data
+  let l := Lang.named m.lang
+  if m.outer == "md" && line.trimLeft.startsWith "```" then (put "" "k" cs, Mode.start "md")
+  else if m.lang == "md" then
+    if line.trimLeft.startsWith "```" then
+      (put "" "k" cs, ⟨langOf (line.trimLeft.drop 3).trim, "md", 0, ""⟩)
+    else if line.startsWith "#" then (put "" "k" cs, m)
+    else (inline cs "", m)
+  else if m.lang == "text" then (escapeTo "" cs, m)
+  else
+    let (done, m, rest) :=
+      if m.depth > 0 then
+        let (s, depth, rest) := comment l cs [] m.depth
+        (put "" "c" s.reverse, { m with depth := depth }, rest)
+      else if !m.open'.isEmpty && m.lang != "html" then
+        let (s, closed, rest) := quoted m.open'.front cs []
+        (put "" "s" s.reverse, if closed then { m with open' := "" } else m, rest)
+      else ("", m, cs)
+    if m.lang == "html" then markup m rest done else code l m rest "" done

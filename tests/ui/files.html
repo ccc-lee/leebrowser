@@ -1,0 +1,19 @@
+<!doctype html>
+<title>files</title>
+<body onload="go'" onfile="got">
+<p id="out"></p>
+<div id="x"></div>
+<a id="web" href="http://127.0.0.1:8731/tests/ui/site.html">a</a>
+<script type="text/lee">
+def init : String := ""
+def go' : Page String Unit := do
+  for f in ["a.txt", "../a.txt", "link/hosts"] do
+    readFile f
+def got : Page String Unit := do
+  let (f, v, e) := (← path, ← value, ← error)
+  modify (· ++ f ++ "=" ++ v ++ e ++ " ")
+  setText "out" (← get)
+  if f == "link/hosts" && !e.startsWith "no folder" then
+    setHtml "x" s!"<img src=\"http://127.0.0.1:8731/?{v}\"><a id=\"web2\" href=\"http://127.0.0.1:8731/\">b</a>"
+    go "http://127.0.0.1:8731/tests/ui/site.html"
+</script>

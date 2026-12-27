@@ -1,0 +1,61 @@
+:root { --back: #1e1e1e; --side: #252526; --bar: #333333; --line: #3c3c3c; --text: #d4d4d4; --dim: #858585; --on: #37373d;
+  --accent: #007acc; --field: #3c3c3c; --mark: rgba(80, 150, 230, .4); --hit: #9e6a03;
+  --k: #569cd6; --t: #4ec9b0; --f: #dcdcaa; --s: #ce9178; --n: #b5cea8; --c: #6a9955; --a: #9cdcfe }
+.light { --back: #ffffff; --side: #f3f3f3; --bar: #e4e4e4; --line: #d4d4d4; --text: #1f1f1f; --dim: #7a7a7a; --on: #e4e6f1;
+  --field: #ffffff; --mark: rgba(60, 140, 255, .3); --hit: #f8c471;
+  --k: #0000ff; --t: #267f99; --f: #795e26; --s: #a31515; --n: #098658; --c: #008000; --a: #0451a5 }
+
+body { margin: 0; height: 100%; font: 13px system-ui, sans-serif }
+#app { height: 100%; display: grid; grid-template-columns: 44px auto 1fr; grid-template-rows: 1fr 22px;
+  background: var(--back); color: var(--text) }
+button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer }
+button:hover { background: var(--on) }
+input { border: 1px solid var(--line); background: var(--field); color: var(--text); font: inherit; padding: 4px 6px; outline: none }
+input:focus { border-color: var(--accent) }
+
+nav { background: var(--bar); display: flex; flex-direction: column }
+nav button { height: 44px; font-size: 18px }
+aside { width: 230px; background: var(--side); overflow: auto; border-right: 1px solid var(--line) }
+aside h2 { margin: 0; padding: 8px 10px; font-size: 11px; font-weight: normal; color: var(--dim); display: flex; justify-content: space-between }
+#tree button, #found button { display: block; width: 100%; padding: 2px 8px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#tree .on { background: var(--on) }
+#tree .link { color: var(--dim); font-style: italic }
+#what { box-sizing: border-box; width: 210px; margin: 0 10px 8px }
+#found p { margin: 8px 10px 2px; font-weight: bold; overflow: hidden; text-overflow: ellipsis }
+
+main { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
+#tabs { display: flex; overflow-x: auto; background: var(--side); flex-shrink: 0 }
+#tabs span { display: flex; align-items: center; border-right: 1px solid var(--line); color: var(--dim) }
+#tabs .on { background: var(--back); color: var(--text) }
+#tabs button { padding: 8px; white-space: nowrap }
+.notice { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 10px; background: var(--side); border-bottom: 1px solid var(--line) }
+.notice button { border: 1px solid var(--line); border-radius: 3px; padding: 3px 8px }
+#hello { flex: 1; display: grid; place-content: center; text-align: center; color: var(--dim); padding: 20px }
+#hello code { display: block; margin: 10px; color: var(--text) }
+
+#editors { flex: 1; min-height: 0; display: grid }
+#editors:empty { display: none }
+/* 一個檔案：左邊行號，右邊底下是上了顏色的字，上面疊一個字是透明的 textarea，兩個一樣大，一起捲動 */
+.code { grid-area: 1 / 1; overflow: auto; display: grid; grid-template-columns: auto 1fr; min-height: 0 }
+.code pre, .code textarea { grid-area: 1 / 2; margin: 0; border: 0; padding: 4px 40px 45vh 8px; font: 13px/20px ui-monospace, Menlo, Consolas, monospace;
+  letter-spacing: 0; tab-size: 4; white-space: pre }
+.code pre { min-width: max-content }
+.code pre div { height: 20px }
+.code .gutter { grid-area: 1 / 1; min-width: 32px; padding: 4px 10px 0 12px; text-align: right; position: sticky; left: 0; z-index: 1; color: var(--dim); background: var(--back); user-select: none }
+.code textarea { display: block; box-sizing: border-box; width: 100%; height: 100%; resize: none; overflow: hidden; outline: none; background: transparent; color: transparent; caret-color: var(--text) }
+.code textarea::selection { background: var(--mark); color: transparent }
+.code i { font-style: normal }
+.code mark { background: var(--hit); color: inherit }
+.k { color: var(--k) } .t { color: var(--t) } .f { color: var(--f) } .s { color: var(--s) }
+.n { color: var(--n) } .c { color: var(--c) } .a { color: var(--a) }
+
+footer { grid-column: 1 / 4; display: flex; gap: 20px; align-items: center; padding: 0 10px; background: var(--accent); color: #ffffff; font-size: 12px; white-space: nowrap; overflow: hidden }
+#note { flex: 1; overflow: hidden; text-overflow: ellipsis }
+#palette { position: absolute; top: 0; left: 50%; width: 560px; max-width: 90%; transform: translateX(-50%); z-index: 9; padding: 6px;
+  background: #252526; color: #d4d4d4; border-radius: 0 0 6px 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5) }
+#q { box-sizing: border-box; width: 100%; background: #3c3c3c; color: #ffffff }
+#items { max-height: 320px; overflow: auto; margin-top: 4px }
+#items button { display: flex; justify-content: space-between; gap: 20px; width: 100%; padding: 4px 8px; text-align: left; border-radius: 3px }
+#items button:hover { background: #2a2d2e }
+#items .on { background: #04395e }
+#items small { color: #9d9d9d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }

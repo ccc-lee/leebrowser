@@ -1,0 +1,164 @@
+/-! # Files: the folder that one page may use
+
+`leebrowser --folder DIR PAGE` gives `PAGE`, and no other page, the files in `DIR`. A page only asks
+(`Page.readFile` and so on), this module decides. Paths are relative to the folder. Refused: `..` and absolute
+paths, everything behind a symbolic link (which could lead out of the folder), `.git` (its hooks are programs that
+git runs), and what is not text. -/
+
+namespace Files
+
+/-- The page, its folder, and the files as the page last saw them. -/
+structure Grant where
+  page : String
+  root : String
+  seen : List (String × String) := []
+
+instance : Inhabited Grant := ⟨⟨"", "", []⟩⟩
+
+/-- More than this is not read: a page gets a file as one piece of text. -/
+def maxBytes : Nat := 2000000
+def maxFiles : Nat := 5000
+def maxFound : Nat := 500
+
+/-- Spelled in any way that a Mac's disk takes for the same name: capitals and invisible characters do not count. -/
+def isGit (name : String) : Bool :=
+  name.startsWith "." && String.mk ((name.toLower.data).filter (·.isAlphanum)) == "git"
+
+def nameOk (name : String) : Bool :=
+  !name.isEmpty && name != "." && name != ".." && !isGit name && name.all (fun c => c.toNat ≥ 32 && c.toNat != 127)
+
+/-- Goes down by `names`, but through no link. -/
+def descend (dir : String) : List String → IO (Except String String)
+  | [] => pure (.ok dir)
+  | n :: rest => do
+    let next := Path.join dir n
+    if !nameOk n then return .error "this path is not allowed"
+    if (← IO.FS.isSymlink next) then return .error "symbolic links are not followed"
+    descend next rest
+
+/-- The file at `path` in the folder. -/
+def locate (root path : String) : IO (Except String String) := descend root (path.splitOn "/")
+
+/-- The text in a file. Never a guess: writing back a wrong one would damage the file. -/
+def text (file : String) : IO (Except String String) := do
+  if !(← IO.FS.isFile file) then return .error "no such file"
+  match ← IO.FS.readBinFileRange file maxBytes 1 with
+  | .error e => return .error e.detail
+  | .ok b =>
+    if b.size > 0 then return .error "larger than 2 MB"
+    match ← IO.FS.readFile file with
+    | .error e => return .error (if e.detail.startsWith "not UTF-8" then "not a text file (UTF-8)" else e.detail)
+    | .ok s =>
+      if s.any (fun c => c == '\x00' || c == '\u{1e}' || c == '\u{1f}') then return .error "not a text file"
+      return .ok s
+
+def write (file s : String) : IO (Except String Unit) := do
+  match ← IO.FS.createDirAll (Path.parent file) with
+  | .error e => return .error (toString e)
+  | .ok _ =>
+    match ← IO.FS.writeFile file s with
+    | .error e => return .error (toString e)
+    | .ok _ => return .ok ()
+
+/-- A folder's entries as `d name`, `f name`, `l name`. -/
+def entries (dir : String) : IO (List String) := do
+  match ← IO.FS.readDir dir with
+  | .error _ => return []
+  | .ok names =>
+    let mut out : List String := []
+    for n in names do
+      if nameOk n then
+        let p := Path.join dir n
+        let (link, dir', file) := (← IO.FS.isSymlink p, ← IO.FS.isDir p, ← IO.FS.isFile p)
+        let kind := if link then "l " else if dir' then "d " else if file then "f " else ""
+        if !kind.isEmpty then out := (kind ++ n) :: out
+    return out.reverse
+
+/-- The files below `dirs`, without what programs make. -/
+partial def walk (root : String) (dirs : List String) (acc : List String) (n : Nat) : IO (List String) := do
+  match dirs with
+  | [] => return acc.reverse
+  | d :: rest =>
+    if n ≥ maxFiles then return acc.reverse
+    let es ← entries (Path.join root d)
+    let inside (kind : String) : List String :=
+      (es.filter (·.startsWith kind)).map (fun e => if d.isEmpty then e.drop 2 else d ++ "/" ++ e.drop 2)
+    let skip (p : String) : Bool :=
+      let name := Path.fileName p
+      name.startsWith "." || ["node_modules", "target", "build"].contains name
+    let files := inside "f "
+    walk root ((inside "d ").filter (fun p => !skip p) ++ rest) (files.reverse ++ acc) (n + files.length)
+
+/-- The lines with `what` in `files`, until there are enough or it takes too long. -/
+partial def search (root what : String) (files acc : List String) (n stop : Nat) : IO (List String) := do
+  match files with
+  | [] => return acc.reverse
+  | f :: rest =>
+    if n ≥ maxFound || (← IO.monoMsNow) > stop then return acc.reverse
+    let fold (s : String) : String := if what.any (·.isUpper) then s else s.toLower
+    match ← text (Path.join root f) with
+    | .error _ => search root what rest acc n stop
+    | .ok s =>
+      let found := if !what.isInfixOf (fold s) then [] else (s.splitOn "\n").enum.filterMap (fun p =>
+        if what.isInfixOf (fold p.2) then some s!"{f}:{p.1 + 1}:{p.2.trim.take 200}" else none)
+      search root what rest (found.reverse ++ acc) (n + found.length) stop
+
+/-- What a page asked for, done: the new grant and the answer, a text or what is wrong; `none`: nothing to say. -/
+def run (g : Grant) (op path arg : String) : IO (Grant × Option (Except String String)) := do
+  let no (e : String) : Grant × Option (Except String String) := (g, some (.error e))
+  let yes (g : Grant) (s : String) : Grant × Option (Except String String) := (g, some (.ok s))
+  let others := g.seen.filter (fun p => p.1 != path)
+  if op == "listAll" then return yes g ("\n".intercalate (← walk g.root [""] [] 0))
+  if op == "searchFiles" then
+    if path.isEmpty then return yes g ""
+    let files ← walk g.root [""] [] 0
+    return yes g ("\n".intercalate (← search g.root path files [] 0 ((← IO.monoMsNow) + 3000)))
+  if op == "listFolder" && path.isEmpty then return yes g ("\n".intercalate (← entries g.root))
+  match ← locate g.root path with
+  | .error e => return no e
+  | .ok file =>
+    match op with
+    | "listFolder" =>
+      if (← IO.FS.isDir file) then return yes g ("\n".intercalate (← entries file)) else return no "no such folder"
+    | "readFile" =>
+      match ← text file with
+      | .error e => return no e
+      | .ok s => return yes { g with seen := (path, s) :: others } s
+    | "fileChanged" =>
+      let now := (← text file).toOption
+      return if now == g.seen.lookup path then (g, none) else yes g ""
+    | "writeFile" =>
+      let last := g.seen.lookup path
+      let now := (← text file).toOption
+      let same := now == last && (now.isSome || !(← IO.FS.exists file))
+      if !same then return no "changed"
+      match ← write file arg with
+      | .error e => return no e
+      | .ok _ => return yes { g with seen := (path, arg) :: others } ""
+    | "overwriteFile" =>
+      if (← IO.FS.exists file) && !(← IO.FS.isFile file) then return no "this is not a file"
+      match ← write file arg with
+      | .error e => return no e
+      | .ok _ => return yes { g with seen := (path, arg) :: others } ""
+    | "renameFile" =>
+      match ← locate g.root arg with
+      | .error e => return no e
+      | .ok to =>
+        if (← IO.FS.exists to) then return no "there is something with that name already"
+        match ← IO.FS.createDirAll (Path.parent to) with
+        | .error e => return no (toString e)
+        | .ok _ =>
+          match ← IO.FS.rename file to with
+          | .error e => return no (toString e)
+          | .ok _ =>
+            let moved (p : String × String) : String × String :=
+              if p.1 == path || p.1.startsWith (path ++ "/") then (arg ++ p.1.drop path.length, p.2) else p
+            return yes { g with seen := g.seen.map moved } ""
+    | "removeFile" =>
+      let r ← if (← IO.FS.isDir file) then IO.FS.removeDir file else IO.FS.removeFile file
+      match r with
+      | .error e => return no (toString e)
+      | .ok _ => return yes { g with seen := others } ""
+    | _ => return no "no such operation"
+
+end Files
