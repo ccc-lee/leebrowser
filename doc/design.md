@@ -81,6 +81,7 @@ def double : Page Nat Unit := do put (2 * (← get))
 - **JavaScript 呼叫 Lee**：`await lee('名稱', '值')`，名稱是單行寫成 `def 名稱 : Page …` 的定義，或網頁上原本就有的運算式；值用 `value` 讀，一律是字串。變更做完，promise 才完成。
 - **Lee 呼叫 JavaScript**：`emit 名稱 內容`，在 `document` 上送出 `CustomEvent`，內容在 `detail`。Lee 不能執行任意的 JavaScript。
 - **順序**：Lee 在整頁載入完成後才檢查、啟動，好了會在 `document` 上送出 `leeready`。在那之前沒有 `lee`。
+- `<script type="text/lee" src="…">` 由網頁自己用 `fetch` 讀，所以受同樣的跨網站限制；有 JavaScript 的本機檔案不能用 `src`，要寫在網頁裡。
 - JavaScript 後來才加的元素也可以有 `lee-onclick="名稱"`。
 - `setHtml` 的內容在這裡也照樣過濾，所以 Lee 不會不小心幫別人塞進 `<script>` 或 `onerror`。
 

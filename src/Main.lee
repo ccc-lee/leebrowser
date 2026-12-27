@@ -296,12 +296,13 @@ def check (tab : Tab) (images : List (String × String)) : Html.Check := fun nam
   else if name == "src" then
     match images.lookup v with
     | some d => some d
-    | none => if tab.granted then none else (Fetch.resolve tab.url v).bind (fun u => if Fetch.web u then some (toString u) else none)
+    | none => if tab.granted then none else (Fetch.resolve tab.url v).bind (fun u => if Fetch.web u || tab.site then some (toString u) else none)
   else if name == "style" then some (Css.declarations v)
   else some v
 
 def draw (tab : Tab) (ns : List Node) : IO String := do
-  let images ← localImages tab.url ns
+  -- A site shows files by itself if it may. Their content is not for its JavaScript.
+  let images ← if tab.site then pure [] else localImages tab.url ns
   return String.join (ns.map (Html.render (check tab images)))
 
 /-! ## Changes that a page's program asks for -/
@@ -531,8 +532,7 @@ def onView (tab : IO.Ref Tab) (kind text : String) : IO Unit := do
     match Site.message t.token text with
     | some (n, "program", arg) =>
       if t.script.isSome || !t.handlers.isEmpty then return ()
-      let (scripts, attrs) := Site.program arg
-      let source ← sources t.url false "src" scripts
+      let (source, attrs) := Site.program arg
       let handlers := (attrs ++ Script.definedIn source).eraseDups
       if handlers.isEmpty then return ()
       tab.set { t with handlers := handlers }

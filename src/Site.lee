@@ -57,8 +57,10 @@ if (only) for (const el of document.querySelectorAll('*'))
 const lee = types.map(t => 'lee-on' + t), where = lee.map(a => `[${a}]`).join();
 const within = el => [...el.matches?.(where) ? [el] : [], ...el.querySelectorAll?.(where) ?? []];
 const codes = within(document).flatMap(el => lee.filter(a => el.hasAttribute(a)).map(a => el.getAttribute(a).trim()));
-const programs = scripts.filter(isLee).map(s => (s.getAttribute('src') ?? '') + '\\x1e' + s.textContent);
-const handlers = (await leeCall('program', [programs.length, ...programs, ...codes].join('\\x1f'))).split('\\x1f');
+// The page fetches them, not the browser: so it gets no text that its own JavaScript could not read.
+const programs = await Promise.all(scripts.filter(isLee).map(s => !s.src ? s.textContent :
+  fetch(s.src).then(r => r.ok ? r.text() : Promise.reject(r.status)).catch(e => { console.error('lee: ' + s.src, e); return ''; })));
+const handlers = (await leeCall('program', [programs.length, ...programs.map(clean), ...codes.map(clean)].join('\\x1f'))).split('\\x1f');
 // Handlers turn into their number, also those that JavaScript adds later (the name of a definition).
 const number = el => { for (const a of lee) {
   const n = el.hasAttribute(a) ? handlers.indexOf(el.getAttribute(a).trim()) : -1;
@@ -92,14 +94,12 @@ def message (token text : String) : Option (String × String × String) :=
   | t :: n :: cmd :: arg => if token.isEmpty || t != token then none else some (n, cmd, "\t".intercalate arg)
   | _ => none
 
-/-- The argument of `program`: the scripts, as elements, and the handlers. -/
-def program (arg : String) : List Node × List String :=
+/-- The argument of `program`: the source and the handlers. -/
+def program (arg : String) : String × List String :=
   match arg.splitOn "\u{1f}" with
   | n :: rest =>
     let n := n.toNat?.getD 0
-    ((rest.take n).map (fun s => match s.splitOn "\u{1e}" with
-      | src :: text => .elem "script" [("src", src)] [.text (String.join text)]
-      | [] => .text ""), rest.drop n)
-  | [] => ([], [])
+    ("\n".intercalate (rest.take n), rest.drop n)
+  | [] => ("", [])
 
 end Site

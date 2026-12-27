@@ -12,6 +12,14 @@ def raw : Page Unit Unit := do
   readFile "a.txt"
   go "file:///etc/hosts"
 </script>
+<script type="text/lee">
+def secret : String := "
+</script>
+<script type="text/lee" src="http://localhost:8731/tests/ui/second.html"></script>
+<script type="text/lee">
+"
+def tell : Page Unit Unit := emit "secret" secret
+</script>
 <script>
 // What a site can try from its own page. The title says what got through.
 addEventListener('load', async () => {
@@ -40,6 +48,8 @@ addEventListener('load', async () => {
   await attempt('camera', () => navigator.mediaDevices.getUserMedia({ audio: true }));
   while (!window.lee) await sleep(50);
   await window.lee('ok');
+  await attempt('other-site', () => new Promise(done => {
+    document.addEventListener('secret', e => done(e.detail.includes('second'))); window.lee('tell'); }));
   const text = document.getElementById('p').textContent;
   await window.lee('raw');
   await sleep(300);
