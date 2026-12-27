@@ -1,0 +1,108 @@
+import Html
+import Std.Url
+import leegui
+
+/-! # Site: pages with JavaScript
+
+The WebView loads these pages by itself: all of HTML and CSS, JavaScript, cookies. They are in a view of their own
+(`GUI.viewOpen`), which has no `leeCall` and so no way to the browser. If a page has a `<script type="text/lee">`, the
+browser puts `script` into it once it has loaded. That finds the Lee program, sends it here and then passes events and
+changes between the page and the program's process, as the shell does for the pages that it draws.
+
+Every frame of every page can send a message, an advertisement in a frame too. So each page gets a new `token` with
+its `script`, which other frames cannot read, and a message without it is thrown away. Changes only go to a page that
+has the function named after the token, so what was meant for one page never lands in the next. -/
+
+namespace Site
+
+/-- 128 random bits, `""` if there are none to be had. -/
+def newToken : IO String := do
+  match ← IO.Process.output { cmd := "sh", args := ["-c", "head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'"] } with
+  | .ok o => return if o.stdout.length == 32 then o.stdout else ""
+  | .error _ => return ""
+
+def name (token : String) : String := "window[" ++ GUI.jsString ("lee_" ++ token) ++ "]"
+
+/-- What the changes of `change` are written with. -/
+def names : String := "page, body, fire, htmlRows, lineRows, edit, select, reveal, setAttr, removeAttr, emit, answered"
+
+/-- What a page with a Lee program gets, around `pageScript`. In a page without JavaScript, `on…` is Lee, as in the
+pages that the shell draws; in one with both it is JavaScript, and Lee is `lee-on…`. -/
+def script (token pageScript : String) : String :=
+  "(async () => {
+const scripts = [...document.querySelectorAll('script')], isLee = s => /^text\\/lee$/i.test(s.type);
+if (!scripts.some(isLee) || " ++ name token ++ ") return;
+const page = document, body = () => document.body, elsewhere = null, mac = /Mac/.test(navigator.platform);
+const sent = new Map(), touched = new Set(), asked = new Map(), jump = () => {};
+let timer = 0, waiting = false, number = 0, last = 0;
+// Messages of a page from a file do not get through `ipc` (see leegui's `viewOpen`).
+const post = location.protocol !== 'file:' ? s => window.ipc.postMessage(s) : s => {
+  const f = document.createElement('iframe');
+  f.hidden = true; f.src = 'leegui-message:' + encodeURIComponent(s);
+  document.documentElement.append(f); setTimeout(() => f.remove(), 1000);
+};
+const leeCall = (cmd, arg) => new Promise(done => {
+  asked.set(String(++last), done);
+  post([" ++ GUI.jsString token ++ ", last, cmd, arg].join('\\t'));
+});
+let line = Promise.resolve();
+const tell = (cmd, arg) => line = line.then(() => leeCall(cmd, arg));
+const done = (n, text) => { asked.get(n)?.(text); asked.delete(n); };
+Object.defineProperty(window, " ++ GUI.jsString ("lee_" ++ token) ++ ", { value: { done, " ++ names ++ " } });
+" ++ pageScript ++ "
+const types = " ++ GUI.jsString (" ".intercalate Html.events) ++ ".split(' '), clean = s => s.replace(/[\\x1e\\x1f]/g, '');
+const only = !scripts.some(s => !s.type || /javascript|^module$/i.test(s.type));
+if (only) for (const el of document.querySelectorAll('*'))
+  for (const t of types) if (el.hasAttribute('on' + t)) {
+    el.setAttribute('lee-on' + t, el.getAttribute('on' + t)); el.removeAttribute('on' + t);
+  }
+const lee = types.map(t => 'lee-on' + t), where = lee.map(a => `[${a}]`).join();
+const within = el => [...el.matches?.(where) ? [el] : [], ...el.querySelectorAll?.(where) ?? []];
+const codes = within(document).flatMap(el => lee.filter(a => el.hasAttribute(a)).map(a => el.getAttribute(a).trim()));
+// The page fetches them, not the browser: so it gets no text that its own JavaScript could not read.
+const programs = await Promise.all(scripts.filter(isLee).map(s => !s.src ? s.textContent :
+  fetch(s.src).then(r => r.ok ? r.text() : Promise.reject(r.status)).catch(e => { console.error('lee: ' + s.src, e); return ''; })));
+const handlers = (await leeCall('program', [programs.length, ...programs.map(clean), ...codes.map(clean)].join('\\x1f'))).split('\\x1f');
+// Handlers turn into their number, also those that JavaScript adds later (the name of a definition).
+const numbered = el => { for (const a of lee) {
+  const n = el.hasAttribute(a) ? handlers.indexOf(el.getAttribute(a).trim()) : -1;
+  if (n >= 0) el.dataset[a.slice(4)] = n; else if (el.hasAttribute(a)) console.warn('lee: no such handler: ' + el.getAttribute(a));
+} };
+within(document).forEach(numbered);
+new MutationObserver(ms => { for (const m of ms) if (m.type === 'attributes') numbered(m.target); else m.addedNodes.forEach(n => within(n).forEach(numbered)); })
+  .observe(document, { subtree: true, childList: true, attributeFilter: lee });
+// From JavaScript: `await lee('add', 'the value')`.
+window.lee = async (name, value = '') => {
+  const n = handlers.indexOf(name);
+  if (n < 0) throw new Error('lee: no such handler: ' + name);
+  fired++;
+  await tell('event', [number, n, '', clean(String(value)), '', '', '', ...selection(), ...changed()].join('\\x1f'));
+};
+begin();
+document.dispatchEvent(new Event('leeready'));
+function emit(name, detail) { document.dispatchEvent(new CustomEvent(name, { detail })); }
+})();"
+
+/-- `js`, run by the page that got this token; by any other page, nothing. -/
+def within (token js : String) : String :=
+  "{ const site = " ++ name token ++ "; if (site) (({ " ++ names ++ " }) => { " ++ js ++ " })(site); }"
+
+/-- The answer to message `n`. -/
+def answer (token n text : String) : String :=
+  name token ++ "?.done(" ++ GUI.jsString n ++ ", " ++ GUI.jsString text ++ ");"
+
+/-- The number, command and argument of a message, if it comes from the page that has the token. -/
+def message (token text : String) : Option (String × String × String) :=
+  match text.splitOn "\t" with
+  | t :: n :: cmd :: arg => if token.isEmpty || t != token then none else some (n, cmd, "\t".intercalate arg)
+  | _ => none
+
+/-- The argument of `program`: the source and the handlers. -/
+def program (arg : String) : String × List String :=
+  match arg.splitOn "\u{1f}" with
+  | n :: rest =>
+    let n := n.toNat?.getD 0
+    ("\n".intercalate (rest.take n), rest.drop n)
+  | [] => ("", [])
+
+end Site

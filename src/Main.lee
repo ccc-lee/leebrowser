@@ -4,12 +4,14 @@ import Css
 import Fetch
 import Script
 import Files
+import Site
 
 /-! # leebrowser: HTML + CSS + Lee
 
 `lee run -- PAGE` opens a file or an address. Lee fetches the page, parses it, keeps what is in the subset
 (`Html`, `Css`), runs its Lee program in a process of its own (`Script`) and hands clean HTML and CSS to the
-window (`Shell`), which draws them. -/
+window (`shell`), which draws them. What is on the web, and a file with JavaScript, goes to the WebView as it is, in
+a view of its own (`Site`). -/
 
 /-- What is open now. -/
 structure Tab where
@@ -27,19 +29,25 @@ structure Tab where
   granted : Bool := false
   /-- Answers about files that wait to be handed to the page. -/
   answers : List String := []
+  /-- A site is open, in the view of its own. -/
+  site : Bool := false
+  /-- It was asked for, and nothing has come yet. -/
+  waiting : Bool := false
+  /-- Known to the page that is open there and to nobody else, once it has a Lee program. -/
+  token : String := ""
 
 /-- How long an event may take. A page with files is one that the user trusts, and stopping it loses work. -/
 def Tab.seconds (t : Tab) : Nat := if t.granted then 60 else 3
 
 /-! ## The window's page: a tool bar and the place where pages are drawn -/
 
-def shell : String :=
+def shellStart : String :=
   "<!doctype html><html><head><meta charset=\"utf-8\"><title>leebrowser</title>
 <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-leebrowser'; style-src 'unsafe-inline'; img-src http: https: data:; connect-src ipc: http://ipc.localhost\">
 <style>
 html,body{height:100%;margin:0} body{display:flex;flex-direction:column;font:14px system-ui,sans-serif}
 #bar{display:flex;gap:4px;padding:6px;background:#e8eaee;border-bottom:1px solid #c5cad3}
-#bar button{width:32px;border:0;border-radius:6px;background:none;font-size:16px;color:#222} #bar button:hover{background:#d3d7de}
+#bar.busy{border-bottom-color:#2f6fde} #bar button{width:32px;border:0;border-radius:6px;background:none;font-size:16px;color:#222} #bar button:hover{background:#d3d7de}
 #bar button:disabled{color:#aaa;background:none} #folder{align-self:center;font-size:12px;color:#8a5a00} #address{flex:1;padding:5px 10px;border:1px solid #c5cad3;border-radius:6px;font:inherit;color:#111;background:#fff}
 #page{flex:1;overflow:auto;contain:strict;background:#fff;color:#000;font:16px/1.4 system-ui,sans-serif}
 #page.busy{cursor:progress}
@@ -54,9 +62,11 @@ const mac = /Mac/.test(navigator.platform), sent = new Map(), touched = new Set(
 // One command after the other: sent at once, they could reach Lee in another order.
 let line = Promise.resolve();
 const tell = (cmd, arg) => line = line.then(() => leeCall(cmd, arg)).catch(() => {});
-let timer = 0, waiting = false, number = 0;
+let timer = 0, waiting = false, number = 0, inSite = false, slow = 0;
+const body = () => page.querySelector('lee-body'), elsewhere = $('address');
 function show(which, title, url, css, html, folder, back, forward) {
   number = which; clearInterval(timer); sent.clear(); touched.clear();
+  inSite = false; $('bar').className = '';
   $('folder').textContent = folder;
   document.title = title; $('address').value = url; $('note').textContent = $('page').className = '';
   $('back').disabled = !back; $('forward').disabled = !forward;
@@ -66,14 +76,33 @@ function show(which, title, url, css, html, folder, back, forward) {
   page.innerHTML = html; page.prepend(own, theirs);
   $('page').scrollTop = 0; jump(url.split('#')[1]);
 }
+// A page of a site, in a view that lies over `#page`.
+function site(url, asked) {
+  if (!inSite) { show(-1, url, url, '', '', '', true, true); inSite = true; }
+  clearTimeout(slow);
+  if (asked) slow = setTimeout(() => leeCall('slow'), 4000);
+  $('bar').className = 'busy'; $('note').textContent = ''; at(url, true);
+}
+function at(url, now) { if (now || document.activeElement !== $('address')) $('address').value = url; }
+new ResizeObserver(() => {
+  const r = $('page').getBoundingClientRect();
+  leeCall('place', [r.x, r.y, r.width, r.height].map(Math.round).join(' '));
+}).observe($('page'));
+setInterval(() => { if (inSite) leeCall('where'); }, 1000);
 function jump(id) { if (id) page.getElementById(decodeURIComponent(id))?.scrollIntoView(); }
 function note(text) { $('page').className = ''; $('note').textContent += ($('note').textContent ? '\\n' : '') + text; }
-// The page's program is ready: `onload`, then `ontick` every `tick` milliseconds.
-function ready() {
-  $('page').className = '';
-  const body = page.querySelector('lee-body');
-  fire('load', body);
-  if (body?.dataset.ontick) timer = setInterval(() => { if (!waiting) fire('tick', body); }, Math.max(16, body.getAttribute('tick') || 1000));
+function ready() { $('page').className = ''; begin(); }
+"
+
+/-- The part of a page that its Lee program talks to: events go out, changes come in. The shell has it for the pages
+that it draws, `Site.script` for the others. It needs `page`, `tell`, `number`, `body`, `mac`, `sent`, `touched`,
+`timer`, `waiting`, `elsewhere` (a field that is not the page's) and `jump`. -/
+def pageScript : String :=
+  "// The page's program is ready: `onload`, then `ontick` every `tick` milliseconds.
+function begin() {
+  const el = body();
+  fire('load', el);
+  if (el?.dataset.ontick) timer = setInterval(() => { if (!waiting) fire('tick', el); }, Math.max(16, el.getAttribute('tick') || 1000));
 }
 const valueOf = el => /^(checkbox|radio)$/.test(el.type) ? String(el.checked) : String(el.value ?? '');
 const surrogate = (s, i, from) => (s.charCodeAt(i) & 0xfc00) === from;
@@ -204,8 +233,10 @@ for (const type of ['click', 'input', 'change', 'submit'])
   page.addEventListener(type, e => {
     if (quiet) return;
     if (type === 'input' || type === 'change') touched.add(e.target);
-    const link = type === 'click' && e.target.closest('a[href]'), el = e.target.closest(`[data-on${type}]`);
-    if (type === 'submit' || link) e.preventDefault();
+    // The links and forms of a site do what they always do.
+    const drawn = page !== document, el = e.target.closest(`[data-on${type}]`);
+    const link = drawn && type === 'click' && e.target.closest('a[href]');
+    if (type === 'submit' && (drawn || el) || link) e.preventDefault();
     fire(type, el, e.inputType);
     if (link) { const to = link.getAttribute('href'); if (to[0] === '#') jump(to.slice(1)); else tell('go', to); }
   });
@@ -231,7 +262,7 @@ async function take(el, name) {
 // Without `keys` it sees every key that has no Ctrl or ⌘, and only scrolling is held back.
 document.addEventListener('keydown', e => {
   const at = e.composedPath()[0];
-  if (at === $('address') || e.isComposing || e.keyCode === 229) return;
+  if (at === elsewhere || e.isComposing || e.keyCode === 229) return;
   if (held && !e.metaKey && !e.ctrlKey && (e.key.length === 1 || /^(Enter|Backspace|Tab)$/.test(e.key))) {
     e.preventDefault();
     return held.push(e);
@@ -251,7 +282,7 @@ document.addEventListener('keydown', e => {
     }
   }
   const takes = el => el.hasAttribute('keys') ? el.getAttribute('keys').split(' ').includes(name) : !(e.metaKey || e.ctrlKey);
-  let el = at.closest?.('[data-onkeydown]') ?? page.querySelector('lee-body[data-onkeydown]');
+  let el = at.closest?.('[data-onkeydown]') ?? page.querySelector('lee-body[data-onkeydown],body[data-onkeydown]');
   while (el && !takes(el)) el = el.parentElement?.closest('[data-onkeydown]');
   if (!el) return;
   if (el.hasAttribute('keys')) {
@@ -261,6 +292,9 @@ document.addEventListener('keydown', e => {
   if (/^(Arrow| $)/.test(e.key) && !/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(at.tagName)) e.preventDefault();
   fire('keydown', el, e.key);
 });
+"
+
+def shell : String := shellStart ++ pageScript ++ "
 $('bar').onsubmit = e => { e.preventDefault(); $('address').blur(); tell('open', $('address').value); };
 for (const b of ['back', 'forward', 'reload']) $(b).onclick = () => tell(b);
 tell('start');
@@ -268,6 +302,10 @@ tell('start');
 
 def call (f : String) (args : List String) : String :=
   f ++ "(" ++ ", ".intercalate (args.map GUI.jsString) ++ ");"
+
+/-- Runs JavaScript of the browser where the page is. -/
+def run (tab : Tab) (js : String) : IO Unit :=
+  if tab.site then GUI.viewEval (Site.within tab.token js) else GUI.eval js
 
 /-! ## Drawing -/
 
@@ -295,12 +333,13 @@ def check (tab : Tab) (images : List (String × String)) : Html.Check := fun nam
   else if name == "src" then
     match images.lookup v with
     | some d => some d
-    | none => if tab.granted then none else (Fetch.resolve tab.url v).bind (fun u => if Fetch.web u then some (toString u) else none)
+    | none => if tab.granted then none else (Fetch.resolve tab.url v).bind (fun u => if Fetch.web u || tab.site then some (toString u) else none)
   else if name == "style" then some (Css.declarations v)
   else some v
 
 def draw (tab : Tab) (ns : List Node) : IO String := do
-  let images ← localImages tab.url ns
+  -- A site shows files by itself if it may. Their content is not for its JavaScript.
+  let images ← if tab.site then pure [] else localImages tab.url ns
   return String.join (ns.map (Html.render (check tab images)))
 
 /-! ## Changes that a page's program asks for -/
@@ -316,7 +355,7 @@ def change (tab : Tab) (parts : List String) : IO (String × Option Url) := do
   | ["edit", id, line, col, old, new] => return (call "edit" [id, line, col, old, new], none)
   | ["select", id, line, col, line2, col2] => return (call "select" [id, line, col, line2, col2], none)
   | ["reveal", id, line, col] => return (call "reveal" [id, line, col], none)
-  | ["soon"] => return ("fire('tick', page.querySelector('lee-body'));", none)
+  | ["soon"] => return ("fire('tick', body());", none)
   | ["html", id, s] =>
     let html ← draw tab (Html.parse s)
     return ("{ const el = page.getElementById(" ++ GUI.jsString id ++ "); if (el) el.innerHTML = " ++
@@ -329,6 +368,7 @@ def change (tab : Tab) (parts : List String) : IO (String × Option Url) := do
   | ["unattr", id, name] => return (call "removeAttr" [id, name], none)
   | ["focus", id] => return (s!"page.getElementById({GUI.jsString id})?.focus();", none)
   | ["go", href] => return ("", if tab.granted then none else Fetch.resolve tab.url href)
+  | ["emit", name, detail] => return (if tab.site then call "emit" [name, detail] else "", none)
   | ["log", s] =>
     IO.println ("page: " ++ String.mk (s.data.filter (fun c => c.toNat ≥ 32 || c == '\n')))
     return ("", none)
@@ -364,6 +404,12 @@ def sources (base : Url) (granted : Bool) (src : String) (ns : List Node) : IO S
         | .error e => GUI.eval (call "note" [href ++ ": " ++ e])
       | none => GUI.eval (call "note" [href ++ ": not a page's to open"])
   return "\n".intercalate out.reverse
+
+/-- A page with JavaScript is for the WebView: a script that is not Lee, or handlers in a page without Lee. -/
+def hasJavaScript (ns : List Node) (scripts : List Node) (handlers : List String) : Bool :=
+  (Html.find "script" ns).any (fun n =>
+    let t := (Html.attr n "type").toLower
+    t.isEmpty || t == "module" || "javascript".isInfixOf t) || (scripts.isEmpty && !handlers.isEmpty)
 
 /-- Every `on…` attribute that is drawn. -/
 partial def handlersOf (n : Node) : List String :=
@@ -408,9 +454,21 @@ def leave (tab : IO.Ref Tab) : IO Unit := do
     s.close
     tab.modify (fun t => { t with script := none, answers := [] })
 
+/-- Opens `u` in the view for sites. All that is opened there one after the other is one step in our history: the view
+has its own for that. -/
+def openSite (tab : IO.Ref Tab) (u : Url) (back forward : List Url) : IO Unit := do
+  let t ← tab.get
+  tab.set { number := t.number + 1, url := u, site := true, waiting := true, grant := t.grant,
+    back := if t.site then t.back else back, forward := if t.site then [] else forward }
+  GUI.eval (call "site" [toString u, "asked"])
+  if !(← GUI.viewOpen (toString u)) then GUI.eval (call "note" ["Cannot open " ++ toString u])
+
 /-- Shows the page at `u`; `tab` has the history to keep. -/
 def load (tab : IO.Ref Tab) (u : Url) (back forward : List Url) : IO Unit := do
   leave tab
+  if Fetch.web u then
+    openSite tab u back forward
+    return ()
   let (u, ns) ← document u
   let grant := (← tab.get).grant
   let granted := (grant.map (·.page)) == some (toString { u with query := none, fragment := none })
@@ -421,6 +479,11 @@ def load (tab : IO.Ref Tab) (u : Url) (back forward : List Url) : IO Unit := do
   let body := match Html.find "body" ns with
     | b :: _ => b
     | [] => Node.elem "body" [] ns
+  -- The page that may use a folder never gets JavaScript.
+  if !granted && hasJavaScript ns scripts (handlersOf body) then
+    openSite tab u back forward
+    return ()
+  if (← tab.get).site then GUI.viewClose
   let css ← sources u granted "href" sheets
   let source ← sources u granted "src" scripts
   let handlers := if scripts.isEmpty then [] else (handlersOf body ++ Script.definedIn source).eraseDups
@@ -475,10 +538,78 @@ def event (tab : IO.Ref Tab) (e : String) : IO Unit := do
           let (j, u) ← change t parts
           js := j :: js
           if u.isSome then to := u
-      GUI.eval (String.join js.reverse)
+      run t (String.join js.reverse)
       match to with
       | some u => visit tab u
       | none => pure ()
+
+/-! ## Sites -/
+
+/-- What happens in the view for sites. `text` is a stranger's, except for the address of `started`. -/
+def onView (tab : IO.Ref Tab) (kind text : String) : IO Unit := do
+  let t ← tab.get
+  if !t.site then return ()
+  match kind with
+  | "started" =>
+    if t.waiting && text == "about:blank" then return ()  -- the view itself, not what was asked for
+    leave tab
+    tab.modify (fun t => { t with url := (Url.parse text).getD t.url, waiting := false, token := "" })
+    GUI.eval (call "site" [text])
+  | "finished" =>
+    GUI.eval "$('bar').className = '';"
+    let token ← Site.newToken
+    tab.modify (fun t => { t with token := token })
+    if !token.isEmpty then GUI.viewEval (Site.script token pageScript)
+  | "title" =>
+    GUI.setTitle (text ++ " - leebrowser")
+    GUI.eval ("document.title = " ++ GUI.jsString text ++ ";")
+  | "window" => match Url.parse text with
+    | some u => if Fetch.web u then openSite tab u [] []
+    | none => pure ()
+  | "download" => GUI.eval (call "note" ["Downloads are not supported: " ++ text.take 200])
+  | "message" =>
+    match Site.message t.token text with
+    | some (n, "program", arg) =>
+      if t.script.isSome || !t.handlers.isEmpty then return ()
+      let (source, attrs) := Site.program arg
+      let handlers := (attrs ++ Script.definedIn source).eraseDups
+      if handlers.isEmpty then return ()
+      tab.set { t with handlers := handlers }
+      match ← Script.start source handlers t.seconds with
+      | .ok s =>
+        tab.modify (fun t => { t with script := some s })
+        GUI.viewEval (Site.answer t.token n ("\u{1f}".intercalate handlers))
+      | .error e =>
+        IO.eprintln e
+        GUI.eval (call "note" [e])
+    | some (n, "event", arg) =>
+      event tab (arg.drop ((arg.takeWhile (·.isDigit)).length + 1))
+      GUI.viewEval (Site.within t.token "answered();" ++ Site.answer t.token n "")
+    | _ => pure ()
+  | _ => pure ()
+
+/-- Asks where the site is by now (pages change their address without loading), or why nothing has come. -/
+def whereNow (tab : IO.Ref Tab) : IO Unit := do
+  let t ← tab.get
+  if !t.site || t.waiting then return ()
+  let now ← GUI.viewUrl
+  if now.isEmpty || now == toString t.url then return ()
+  tab.modify (fun t => { t with url := (Url.parse now).getD t.url })
+  GUI.eval (call "at" [now])
+
+def goBack (tab : IO.Ref Tab) : IO Unit := do
+  let t ← tab.get
+  let done ← if t.site then GUI.viewBack else pure false
+  match t.back with
+  | u :: rest => if !done then load tab u rest (t.url :: t.forward)
+  | [] => pure ()
+
+def goForward (tab : IO.Ref Tab) : IO Unit := do
+  let t ← tab.get
+  let done ← if t.site then GUI.viewForward else pure false
+  match t.forward with
+  | u :: rest => if !done then load tab u (t.url :: t.back) rest
+  | [] => pure ()
 
 /-- Hands the page the next answer about a file; asks to be called again at once while there are more. -/
 def nextAnswer (tab : IO.Ref Tab) : IO GUI.Wait := do
@@ -510,7 +641,7 @@ def main (args : List String) : IO Unit := do
     | _ => pure (none, args.headD "examples/index.html")
   if page.startsWith "--" then IO.throw (IO.userError "usage: leebrowser [--folder DIR] [PAGE]")
   let tab ← IO.mkRef ({ grant := grant } : Tab)
-  GUI.runWith { title := "leebrowser", html := shell } (fun cmd arg => do
+  GUI.runView { title := "leebrowser", html := shell } (fun cmd arg => do
     let t ← tab.get
     match cmd with
     | "start" => openAddress tab page
@@ -519,19 +650,23 @@ def main (args : List String) : IO Unit := do
       match if t.granted then none else Fetch.resolve t.url arg with
       | some u => visit tab u
       | none => pure ()
-    | "back" =>
-      match t.back with
-      | u :: rest => load tab u rest (t.url :: t.forward)
-      | [] => pure ()
-    | "forward" =>
-      match t.forward with
-      | u :: rest => load tab u (t.url :: t.back) rest
-      | [] => pure ()
-    | "reload" => load tab t.url t.back t.forward
+    | "place" =>
+      match arg.words.map (fun n => n.toNat?.getD 0) with
+      | [x, y, w, h] => GUI.viewPlace x y w h
+      | _ => pure ()
+    | "where" => whereNow tab
+    | "slow" =>
+      if t.site && t.waiting then
+        match ← Fetch.reach t.url with
+        | some e => GUI.eval ("$('bar').className = '';" ++ call "note" ["Cannot open this page: " ++ e])
+        | none => pure ()
+    | "back" => goBack tab
+    | "forward" => goForward tab
+    | "reload" => if t.site then GUI.viewReload else load tab t.url t.back t.forward
     | "event" =>
       let number := arg.takeWhile (·.isDigit)
       if number == toString t.number then event tab (arg.drop (number.length + 1))
       GUI.eval "answered();"
     | _ => pure ()
-    return "") (nextAnswer tab)
+    return "") (onView tab) (nextAnswer tab)
   leave tab

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<title>JavaScript + Lee</title>
+<style>
+  body { font: 17px/1.6 system-ui, sans-serif; max-width: 36rem; margin: 2rem auto; padding: 0 1rem }
+  button { font: inherit; padding: .3rem .9rem }
+  canvas { display: block; margin-top: 1rem; border: 1px solid #8884; border-radius: 8px }
+</style>
+
+<h1>JavaScript + Lee</h1>
+<p>Lee 記住數字、決定下一個；JavaScript 畫圖。兩邊按的是同一個計數器。</p>
+<p>
+  <button id="lee" lee-onclick="add 1">Lee：+1</button>
+  <button id="js" onclick="lee('double')">JavaScript 呼叫 Lee：×2</button>
+  <button id="reset" lee-onclick="reset">歸零</button>
+  <b id="n">0</b>
+</p>
+<canvas id="c" width="560" height="160"></canvas>
+
+<script type="text/lee">
+def init : Nat := 0
+
+def put (n : Nat) : Page Nat Unit := do
+  set n
+  setText "n" (toString n)
+  emit "count" (toString n)      -- JavaScript 收得到的事件
+
+def add (k : Nat) : Page Nat Unit := do put ((← get) + k)
+def double : Page Nat Unit := do put (2 * (← get))
+def reset : Page Nat Unit := put 0
+</script>
+
+<script>
+  const pen = document.getElementById('c').getContext('2d'), seen = [];
+  document.addEventListener('count', e => {
+    seen.push(Number(e.detail));
+    const last = seen.slice(-28), top = Math.max(1, ...last);
+    pen.clearRect(0, 0, 560, 160);
+    pen.fillStyle = '#2f6fde';
+    last.forEach((n, i) => pen.fillRect(i * 20 + 2, 160 - n / top * 150, 16, n / top * 150));
+  });
+</script>

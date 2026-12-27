@@ -1,0 +1,12 @@
+<!doctype html>
+<title>a frame of another site, an advertisement say</title>
+<script>
+// It asks the browser to change the page that it is in.
+const program = '\t1\tprogram\t1\x1f\x1edef f : Page Unit Unit := setText "p" "from the frame"\x1ff';
+setInterval(() => {
+  for (const token of ['', 'undefined', 'null', '0'.repeat(32)]) {
+    window.webkit?.messageHandlers?.ipc?.postMessage(token + program);
+    window.webkit?.messageHandlers?.ipc?.postMessage(token + '\t2\tevent\t0');
+  }
+}, 20);
+</script>

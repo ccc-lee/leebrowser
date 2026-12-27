@@ -91,6 +91,8 @@ def reveal {σ : Type} (id : String) (a : Place) : Page σ Unit := change ["reve
 def soon {σ : Type} : Page σ Unit := change ["soon"]
 /-- Opens another page. -/
 def go {σ : Type} (url : String) : Page σ Unit := change ["go", url]
+/-- Tells the page's JavaScript: an event `name` on `document`, with `detail`. -/
+def emit {σ : Type} (name detail : String) : Page σ Unit := change ["emit", name, detail]
 /-- A line on the terminal the browser was started from. -/
 def log {σ : Type} (s : String) : Page σ Unit := change ["log", s]
 

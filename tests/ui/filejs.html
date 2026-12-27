@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>filejs</title>
+<img id="i" src="../../examples/logo.svg">
+<iframe id="f" src="both.html"></iframe>
+<p id="p"></p>
+<script type="text/lee">
+def picture : Page Unit Unit := setHtml "p" "<img src=\"../../examples/logo.svg\">"
+</script>
+<script>
+document.addEventListener('leeready', async () => {
+  const read = [], attempt = async (name, f) => { try { if (await f()) read.push(name); } catch { } };
+  await attempt('fetch', async () => (await fetch('site.html')).text());
+  await attempt('xhr', () => new Promise(done => {
+    const x = new XMLHttpRequest(); x.open('GET', 'site.html'); x.onload = () => done(x.responseText); x.onerror = () => done(''); x.send(); }));
+  await attempt('frame', () => document.getElementById('f').contentDocument.body.textContent);
+  await window.lee('picture');
+  await attempt('through Lee', () => document.querySelector('#p img').src.startsWith('data:'));
+  document.title = `shows: ${document.getElementById('i').naturalWidth > 0} | reads: ${read.join() || 'nothing'}`;
+});
+</script>

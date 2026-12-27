@@ -88,6 +88,14 @@ def get (u : Url) : IO (Except String Reply) := do
           "\n".intercalate lines.reverse⟩
       | _ => return .error "curl gave no answer"
 
+/-- Why the web view gets nothing from `u`, which it does not tell: `none` if there is somebody. -/
+def reach (u : Url) : IO (Option String) := do
+  if !web u then return none
+  match ← IO.Process.output { cmd := "curl", args :=
+      ["-q", "-sSIg", "--proto", "=http,https", "--max-time", "5", "-o", "/dev/null", "--url", toString { u with fragment := none }] } with
+  | .error e => return some (toString e)
+  | .ok o => return if o.exitCode == 0 then none else some o.stderr.trim
+
 /-- An image file as an address of its own: the window cannot read files. -/
 def dataUri (u : Url) : IO (Option String) := do
   match ← IO.FS.readBinFile (filePath u) with

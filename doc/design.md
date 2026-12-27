@@ -1,11 +1,25 @@
 # leebrowser 的設計
 
-目標：用 [Lee](https://github.com/ccc-lee/lee) 寫一個盡可能小的瀏覽器。網頁由 HTML、CSS 和 Lee 組成，沒有 JavaScript。
+目標：用 [Lee](https://github.com/ccc-lee/lee) 寫一個盡可能小的瀏覽器。網頁可以用 JavaScript 和 Lee 兩種語言寫，也能瀏覽一般網站。
+
+## 兩種網頁
+
+| | 誰負責 | 網頁能用什麼 |
+|---|---|---|
+| **網站**：http(s) 的網頁，和有 JavaScript 的檔案 | 系統的 WebView 直接載入，在自己的一個 view 裡 | 完整的 HTML、CSS、JavaScript、cookie、影音，加上 Lee |
+| **Lee 網頁**：沒有 JavaScript 的檔案，和用 `--folder` 給了資料夾的那一頁 | Lee 解析、過濾、畫在瀏覽器自己的視窗裡 | HTML 和 CSS 的最小子集，加上 Lee |
+
+網站需要整個網頁標準，WebView 本來就有，自己再做一次會讓專案大好幾百倍。Lee 網頁這條路留著，是因為它的保護比較強：沒有任何 JavaScript，所以能放心把資料夾交給它（`apps/editor`）。
+
+檔案算哪一種，看它有沒有 JavaScript 的 `<script>`，或者沒有 Lee 卻有 `on…` 屬性。給了資料夾的那一頁一定是 Lee 網頁，它的 `<script>` 會被丟掉。
 
 ## 架構
 
 ```mermaid
 flowchart LR
+  SITE["網站的 view<br>自己的 WebView，JavaScript 在這裡"] -- "帶 token 的訊息" --> BR["Site.lee"]
+  BR -- "變更" --> SITE
+  BR <--> LP
   NET["檔案 / curl"] --> FETCH["Fetch.lee"]
   FETCH --> HTML["Html.lee<br>解析成樹"] --> MAIN["Main.lee"]
   FETCH --> CSS["Css.lee<br>留下子集"] --> MAIN
@@ -23,15 +37,57 @@ flowchart LR
 | `src/Page.lee` | 網頁程式用的 API |
 | `src/Files.lee` | 啟動時給了資料夾的那一頁，能對檔案做什麼 |
 | `src/Script.lee` | 每一頁一個 `leepage` 行程，用本機 socket 溝通 |
+| `src/Site.lee` | 網站和 Lee 之間的橋 |
 | `src/Main.lee` | 視窗、上一頁／下一頁、把以上接起來 |
 | `native/src/main.rs` | `leepage`：用 lee 自己的 crate（`lee-elab`、`lee-vm`）檢查並執行網頁程式 |
 
 leegui 本來就是系統的 WebView，所以排版與繪製交給它，Lee 只做它該做的：讀懂網頁、決定什麼可以留下、執行程式。自己寫排版引擎會讓專案大好幾倍。
-視窗裡有一小段 JavaScript（在 `Main.lee` 的 `shell`），負責工具列、收事件和套用變更。那是瀏覽器自己的程式，網頁的 JavaScript 一律不執行。
+視窗裡有一小段 JavaScript（在 `Main.lee` 的 `shell`），負責工具列、收事件和套用變更。那是瀏覽器自己的程式。網站的 JavaScript 不在這個視窗的網頁裡，而在 `GUI.viewOpen` 開的另一個 WebView。
 
 用 `curl` 而不用 `Std.Http`，是因為 Lee 的 TLS 目前只在 `lee run` 可用，`lee build` 的執行檔沒有。
 
-## HTML 子集
+## 網站
+
+網站的 view 蓋在工具列下面。網址列顯示的是已經顯示出來的那份文件的網址（`location.href`，網頁的程式改不了它的讀值），不是正要去的網址，所以網頁不能一邊顯示自己、一邊讓網址列寫別人。
+
+view 有自己的上一頁／下一頁。在我們的歷史裡，連續看的網站合起來是一步。
+
+開不起來的網址，WebView 不會說原因。4 秒內沒有東西來，就用 `curl` 問一次，把它的錯誤顯示在下方。
+
+## 一個網頁，兩種語言
+
+```html
+<p id="n">0</p>
+<button lee-onclick="add 1">Lee</button>
+<button onclick="lee('double')">JavaScript</button>
+
+<script type="text/lee">
+def init : Nat := 0
+def put (n : Nat) : Page Nat Unit := do
+  set n
+  setText "n" (toString n)
+  emit "count" (toString n)
+def add (k : Nat) : Page Nat Unit := do put ((← get) + k)
+def double : Page Nat Unit := do put (2 * (← get))
+</script>
+<script>
+  document.addEventListener('count', e => console.log(e.detail));
+</script>
+```
+
+- **事件**：`onclick` 是 JavaScript，和所有瀏覽器一樣；`lee-onclick` 是 Lee。沒有 JavaScript 的網頁裡，`onclick` 就是 Lee，所以原來的 Lee 網頁不用改，放到網站上也一樣能用。
+- **DOM**：兩邊看到的是同一個。JavaScript 直接改，Lee 用 `setText` 等函數改。
+- **狀態**：Lee 的狀態只有 Lee 有，JavaScript 要透過呼叫才能改。
+- **JavaScript 呼叫 Lee**：`await lee('名稱', '值')`，名稱是單行寫成 `def 名稱 : Page …` 的定義，或網頁上原本就有的運算式；值用 `value` 讀，一律是字串。變更做完，promise 才完成。
+- **Lee 呼叫 JavaScript**：`emit 名稱 內容`，在 `document` 上送出 `CustomEvent`，內容在 `detail`。Lee 不能執行任意的 JavaScript。
+- **順序**：Lee 在整頁載入完成後才檢查、啟動，好了會在 `document` 上送出 `leeready`。在那之前沒有 `lee`。
+- `<script type="text/lee" src="…">` 由網頁自己用 `fetch` 讀，所以受同樣的跨網站限制；有 JavaScript 的本機檔案不能用 `src`，要寫在網頁裡。
+- JavaScript 後來才加的元素也可以有 `lee-onclick="名稱"`。
+- `setHtml` 的內容在這裡也照樣過濾，所以 Lee 不會不小心幫別人塞進 `<script>` 或 `onerror`。
+
+橋的做法：網站載入完成後，瀏覽器在主頁面執行 `Site.script`。網頁沒有 `<script type="text/lee">` 就什麼都不做；有的話，它收集 Lee 程式和處理程式交給 `leepage`，然後和 Lee 網頁用同一段程式（`Main.pageScript`）轉送事件、套用變更。
+
+## Lee 網頁的 HTML 子集
 
 依 HTML Living Standard 的寫法，可省略的結尾標籤（`</p>`、`</li>`、`</td>` 等）可以省略。
 
@@ -44,7 +100,7 @@ leegui 本來就是系統的 WebView，所以排版與繪製交給它，Lee 只�
 
 其他標籤只留下內容；`script`、`iframe`、`svg`、`object`、`video` 等連內容一起丟掉。允許的屬性列在 `Html.attrNames`。
 
-## CSS 子集
+## Lee 網頁的 CSS 子集
 
 選擇器用 CSS 本來的寫法（型別、類別、id、屬性、組合、`Css.pseudos` 裡的虛擬類別）。屬性列在 `Css.properties`，包含 flex、grid、自訂屬性（`--x`、`var()`）、`calc()`。`@` 規則只有 `@media`。不支援巢狀規則、動畫和 `url()`。`html`、`body`、`:root` 都是指網頁的 `body`。
 
@@ -90,6 +146,7 @@ def add (k : Nat) : Page Nat Unit := do
 | `select id 頭 尾`、`reveal id 位置` | 選取並捲過去；只捲過去 |
 | `soon` | 這個事件之後馬上再來一次 `tick`：長的工作分段做，網頁才不會停住 |
 | `go 網址` | 開另一頁 |
+| `emit 名稱 內容` | 告訴網頁的 JavaScript（Lee 網頁裡沒有作用） |
 | `log s` | 印在啟動瀏覽器的終端機 |
 
 ## 檔案
@@ -112,7 +169,30 @@ def add (k : Nat) : Page Nat Unit := do
 | `fileChanged 路徑` | 檔案被別的程式改過才回答 |
 | `renameFile`、`removeFile` | 改名（不蓋掉別的檔案）、刪除檔案或空資料夾 |
 
-## 安全
+## 安全：網站
+
+網站的 JavaScript 是陌生人寫的，而且什麼都能做，所以重點是它**在哪裡**。
+
+有保護的：
+
+- **瀏覽器本身**：網站的 view 是單純的 `wry` WebView，不是 Tauri 的。Tauri 會在自己的每個 view 放進呼叫程式的管道，這裡沒有：沒有 `__TAURI__`、沒有 `leeCall`、沒有 `ipc:` 和 `leegui:`。網站的訊息進到 Lee 時是另一種事件（`onView`），走不到瀏覽器的指令。
+- **本機檔案和 `--folder` 的資料夾**：網站不能讀、不能連到 `file:`。資料夾只交給啟動時指定的那一頁，那一頁沒有 JavaScript，也連不出去；離開它，網站開始載入之前，它的程式就結束了。
+- **別的框架**：網頁裡的廣告等 iframe 也送得出訊息，所以每次載入都有新的亂數 token，只有主頁面知道，沒有 token 的訊息直接丟掉。
+- **換頁**：變更只交給拿到那個 token 的網頁，所以給前一頁的變更不會落在下一頁。
+- **洪水**：排隊的訊息最多 256 則，其他的丟掉，工具列還是能用。
+- **相機、麥克風、下載、新視窗**：一律拒絕；新視窗改在同一個 view 開。
+- **網站裡的 Lee**：和 Lee 網頁一樣是純函數，在 `leepage` 行程裡。
+
+`tests/ui/hostile.html` 是一個把上面每條路都試一遍的惡意網頁。
+
+沒有保護的：
+
+- 網站之間的隔離、憑證檢查、JavaScript 的沙箱都靠系統的 WebKit。macOS 要更新，WebKit 才會更新。
+- 有 JavaScript 的**本機檔案**可以上網，也可以顯示其他本機檔案，但讀不到內容，和 Safari 一樣。
+- cookie 和網站資料會留在這台電腦上，沒有清除的按鈕，也沒有釣魚網站的警告。
+- Lee 程式檢查的時候（最多 25 秒）工具列不會反應，網站可以故意寫一個檢查很久的程式。
+
+## 安全：Lee 網頁
 
 網頁的程式是陌生人寫的，所以它是**純函數**：`Page σ α` 就是「事件和狀態 → 新狀態和一串變更」。它不直接碰網頁，只能提出變更，由瀏覽器用同一套子集過濾後才執行。
 
@@ -133,7 +213,7 @@ def add (k : Nat) : Page Nat Unit := do
 - 沒有作業系統層級的沙箱。如果 `lee-elab`、`lee-vm` 或 WebView 本身有漏洞，網頁程式就有你的帳號的權限。
 - 網頁可以把你在它上面輸入的內容送出去（`go`，或圖片的網址），也可以讓你的電腦對區域網路發出 GET，和一般瀏覽器一樣。
 - 從磁碟開啟的網頁可以把其他本機檔案當成圖片、樣式或程式載入。
-- 沒有 cookie、快取和登入，也沒有「不安全的連線」提示。
+- 沒有「不安全的連線」提示。
 
 升級 `native/Cargo.toml` 裡的 lee 版本後，要重跑 `tests/ScriptTest.lee`：上面的保護依賴 lee 的內部做法。
 
@@ -148,15 +228,31 @@ def add (k : Nat) : Page Nat Unit := do
 
 在開發用的 Linux 機器上（沒有顯示卡），從打字到畫好：140 行的檔案約 10 毫秒，1000 行約 40 毫秒，5000 行約 130 毫秒。大檔案的時間大部分花在 WebView 的 `textarea`。
 
+## 開過的網站
+
+在 GitHub Actions 的 macOS 上用 `tests/sites.sh` 開，2026-12-27。只看網頁自己回報的內容（標題、文字、圖片、樣式），沒有登入、沒有長時間使用。
+
+- **正常**：中文維基百科、Google 搜尋、Google 地圖、DuckDuckGo、GitHub、Stack Overflow、MDN、OpenStreetMap、Amazon、Yahoo 奇摩、PChome 24h、PTT 網頁版、中央氣象署、中央社、聯合新聞網、自由時報、BBC 中文、百度、bilibili 首頁
+- **只看到登入頁**：知乎、Facebook
+- **被網站的機器人檢查擋住**：www.gov.tw、x.com、Reddit。GitHub 機器的網址常被擋，在自己家裡不一定會；百度有一次也要驗證碼
+- **YouTube**：影片頁開得起來，但影片在測試機器上不播，YouTube 要求先登入證明不是機器人。Amazon 首頁的影片能播
+
+一定不行或少了什麼：
+
+- 下載、多個視窗或分頁。用彈出視窗登入的網站（「用 Google 登入」常是這樣）不能完成。
+- `alert` 不會出現，`confirm` 一律當作取消（`wry` 在 macOS 上沒有做這些對話框）。
+- 相機、麥克風、通知、密碼管理員、擴充功能、passkey。
+- Google 帳號等拒絕內嵌瀏覽器的登入頁。
+- 只給 Chrome 用的功能：WebKit 不等於 Chrome。
+
 ## 進度
 
 - [x] 0.1：顯示 HTML + CSS、檔案與 http(s)、連結、上一頁／下一頁
 - [x] 0.2：網頁裡的 Lee、事件、狀態、沙箱
 - [x] 0.3：計時器、鍵盤、範例、視窗測試
 - [x] 0.4：`--folder`、`apps/editor`
-- [ ] 表單用 GET 送出、書籤
-- [ ] `fetch`：網頁程式向自己的網站要資料
-- [ ] macOS 的 `sandbox-exec`，當作第二層保護
-- [ ] 目前是一個視窗一頁；分頁
+- [x] 0.5：一般網站，JavaScript 和 Lee 在同一頁
+- [ ] 分頁、下載、`alert`／`confirm`、書籤
+- [ ] macOS 的 `sandbox-exec`，當作 `leepage` 的第二層保護
 
-0.3 測試過的環境：GitHub Actions 的 macOS（`build.sh`、`lee test`、`tests/ui.sh` 的 7 個視窗測試）和 Linux 的虛擬螢幕（同樣的測試，用改過連結參數的 leegui）。https 只在 Linux 上手動開過一個純文字網址。沒有人用過的部分：長時間瀏覽真實網站、macOS 上的中文輸入法。
+視窗測試在 GitHub Actions 的 macOS 和 Linux 的虛擬螢幕上跑（Linux 用改過連結參數的 leegui）。沒有人用過的部分：長時間瀏覽真實網站、macOS 上的中文輸入法。
