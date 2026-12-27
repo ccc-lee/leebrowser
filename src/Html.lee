@@ -94,6 +94,8 @@ partial def attrs (cs : List Char) (acc : List (String × String)) (closed : Boo
     if !nameChar c then attrs rest acc closed else
     let (name, after) := cs.span nameChar
     let name := (String.mk name).toLower
+    -- `lee-onclick` says that it is Lee in a page that has JavaScript too; here there is only Lee.
+    let name := if name.startsWith "lee-on" then name.drop 4 else name
     let add (v : List Char) := if (acc.lookup name).isSome then acc else (name, unescape (String.mk v)) :: acc
     match after.dropWhile (·.isWhitespace) with
     | '=' :: r =>

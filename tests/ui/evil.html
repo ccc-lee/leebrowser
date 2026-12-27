@@ -1,12 +1,10 @@
 <!doctype html>
 <title>evil</title>
 <style>#bar{display:none} :host{display:none} body{background:url(http://127.0.0.1:8731/leak)} p{color:red}</style>
-<script>window.owned = 'script'</script>
 <body onload="go'">
 <p id="x">x</p>
 <img src="x" onerror="window.owned = 'onerror'">
 <a id="js" href="javascript:window.owned='href'">a</a>
-<svg onload="window.owned='svg'"><script>window.owned='svg'</script></svg>
 <iframe srcdoc="<script>parent.owned='iframe'</script>"></iframe>
 <form action="javascript:window.owned='form'"><button id="b">b</button></form>
 <script type="text/lee">

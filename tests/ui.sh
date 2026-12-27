@@ -15,7 +15,7 @@ const press = (key, more) => (p.activeElement ?? p.querySelector("lee-body")).di
 const mod = (key, more) => press(key, { [/Mac/.test(navigator.platform) ? "metaKey" : "ctrlKey"]: true, ...more });
 const insert = s => document.execCommand("insertText", false, s);
 const keys = s => { if (held) for (const c of s) press(c); else insert(s); };   // right after a key that the page took, too
-const ready = async () => { await until(() => p.querySelector("lee-body")); await sleep(200);
+const ready = async () => { await until(() => inSite || p.querySelector("lee-body")); await sleep(200);
   await until(() => !document.getElementById("page").className); };
 setTimeout(() => leeguiTestDone("too long"), 90000);
 await ready();'

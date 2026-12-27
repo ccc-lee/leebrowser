@@ -7,8 +7,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { path: leebrowser }
-      - uses: actions/checkout@v4
-        with: { repository: ccc-lee/leegui, path: leegui }
+      # A branch here goes with the branch of the same name in leegui, if there is one.
+      - run: git clone -b "$BRANCH" https://github.com/ccc-lee/leegui || git clone https://github.com/ccc-lee/leegui
+        env: { BRANCH: "${{ github.head_ref || github.ref_name }}" }
       - uses: actions/cache@v4
         with:
           path: |
@@ -24,3 +25,10 @@ jobs:
         working-directory: leebrowser
       - run: sh tests/ui.sh
         working-directory: leebrowser
+      - run: |
+          sh tests/sites.sh /tmp/sites https://zh.wikipedia.org/wiki/臺灣 https://www.google.com/search?q=lee https://duckduckgo.com/?q=webkit https://github.com/ccc-lee/lee https://www.youtube.com/watch?v=aqz-KE-bpKQ https://tw.yahoo.com https://24h.pchome.com.tw https://www.ptt.cc/bbs/index.html https://www.cwa.gov.tw https://www.gov.tw https://www.cna.com.tw https://udn.com/news/index https://www.bbc.com/zhongwen/trad
+        working-directory: leebrowser
+        if: always() && github.event_name == 'push'
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'push'
+        with: { name: sites, path: /tmp/sites }

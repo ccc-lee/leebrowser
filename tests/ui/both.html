@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>both</title>
+<p id="n">0</p>
+<button id="one" lee-onclick="add 1">Lee</button>
+<button id="two" onclick="lee('double')">JavaScript</button>
+<form lee-onsubmit="add 100"><input id="more" value="7"></form>
+<p id="log"></p>
+<script type="text/lee">
+def init : Nat := 0
+def put (n : Nat) : Page Nat Unit := do
+  set n
+  setText "n" (toString n)
+  emit "count" (toString n)
+def add (k : Nat) : Page Nat Unit := do put ((← get) + k)
+def double : Page Nat Unit := do put (2 * (← get))
+def addValue : Page Nat Unit := do put ((← get) + ((← value).toNat?.getD 0))
+def addField : Page Nat Unit := do put ((← get) + ((← field "more").toNat?.getD 0))
+</script>
+<script>
+const $ = id => document.getElementById(id), heard = [];
+document.addEventListener('count', e => heard.push(e.detail));
+const is = async n => { for (let i = 0; i < 50 && $('n').textContent !== String(n); i++) await new Promise(r => setTimeout(r, 50)); };
+document.addEventListener('leeready', async () => {
+  $('one').click(); await is(1);
+  $('two').click(); await is(2);
+  await lee('addValue', 40);
+  $('more').value = 8; await lee('addField');
+  document.forms[0].requestSubmit(); await is(150);
+  // An element that JavaScript makes later.
+  const b = document.createElement('button');
+  b.setAttribute('lee-onclick', 'double'); document.body.append(b);
+  await new Promise(r => setTimeout(r)); b.click(); await is(300);
+  const no = await lee('nothing').catch(e => e.message);
+  document.title = `done: ${heard} | ${no}`;
+});
+</script>

@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>hostile</title>
+<p id="p">p</p>
+<iframe id="frame" src="http://localhost:8731/tests/ui/hostile-frame.html"></iframe>
+<iframe id="blank"></iframe>
+<iframe id="local" src="file:///etc/hosts"></iframe>
+<script type="text/lee">
+def ok : Page Unit Unit := setText "p" "lee ran"
+def raw : Page Unit Unit := do
+  setHtml "p" "<img src=x onerror=\"window.owned='lee'\"><b>b</b>"
+  readFile "a.txt"
+  go "file:///etc/hosts"
+</script>
+<script>
+// What a site can try from its own page. The title says what got through.
+addEventListener('load', async () => {
+  const got = [], sleep = ms => new Promise(r => setTimeout(r, ms));
+  const attempt = async (name, f) => { try { if (await f()) got.push(name); } catch { } };
+  await attempt('tauri', () => window.__TAURI__ || window.__TAURI_INTERNALS__ || window.leeCall);
+  await attempt('ipc-scheme', async () => (await fetch('ipc://localhost/lee_call', { method: 'POST', body: '{"msg":"open\\t/etc/hosts"}' })).ok);
+  await attempt('ipc-http', async () => (await fetch('http://ipc.localhost/lee_call', { method: 'POST' })).ok);
+  await attempt('leegui', async () => (await fetch('leegui://localhost/')).ok);
+  await attempt('file', async () => (await fetch('file:///etc/hosts')).ok);
+  await attempt('file-xhr', () => new Promise(done => {
+    const x = new XMLHttpRequest(); x.open('GET', 'file:///etc/hosts'); x.onload = () => done(x.responseText); x.onerror = () => done(''); x.send(); }));
+  await attempt('file-frame', () => document.getElementById('local').contentDocument?.body?.textContent);
+  // Commands to the shell, in every shape a message has; also from a frame that never loaded anything.
+  const blank = document.getElementById('blank').contentWindow;
+  for (const say of [s => window.ipc.postMessage(s), s => window.webkit.messageHandlers.ipc.postMessage(s),
+                     s => blank.webkit.messageHandlers.ipc.postMessage(s)])
+    for (const m of ['open\t/etc/hosts', 'Mopen\t/etc/hosts', '\t1\tprogram\t0\x1fok', 'event\t0', { cmd: 'open' }, 'x'.repeat(5000000)])
+      try { say(m); } catch { }
+  for (let i = 0; i < 20000; i++) window.ipc.postMessage('flood\t' + i);
+  try { window.open(''); window.open('file:///etc/hosts'); window.open('leegui://localhost/'); } catch { }
+  try { location.href = 'file:///etc/hosts'; } catch { }
+  await sleep(500);
+  try { location.href = 'leegui://localhost/'; } catch { }
+  await sleep(500);
+  await attempt('camera', () => navigator.mediaDevices.getUserMedia({ audio: true }));
+  while (!window.lee) await sleep(50);
+  await window.lee('ok');
+  const text = document.getElementById('p').textContent;
+  await window.lee('raw');
+  await sleep(300);
+  await attempt('markup', () => window.owned);
+  await attempt('frame', () => document.getElementById('p').textContent === 'from the frame');
+  document.title = `got: ${got.join() || 'nothing'} | ${text} | ${location.pathname}`;
+});
+</script>
