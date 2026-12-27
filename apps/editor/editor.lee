@@ -227,7 +227,8 @@ def add (path : String) (lines : List String) (crlf : Bool) (base rev : Nat) : P
   let d : Doc := { n := a.next, path := path, lines := lines, modes := [Mode.start lang], crlf := crlf,
     base := base, rev := rev, drafted := rev, indent := indentOf lang lines }
   setRows "editors" a.docs.length 0 (s!"<div class=code id=e{d.n}><pre class=gutter id={d.gutter}></pre><pre id={d.paper}></pre><textarea id={d.code} rows=1 " ++
-    "oninput=edited onselect=moved onkeydown=indenting keys=\"Tab Shift+Tab\"></textarea></div>")
+    -- 不然 macOS 會把 "" 換成 “”，把 -- 換成 —
+    "spellcheck=false autocorrect=off autocapitalize=off oninput=edited onselect=moved onkeydown=indenting keys=\"Tab Shift+Tab\"></textarea></div>")
   fill d 0
   let goal := match a.goal with | some g => if g.1 == path then g else (path, 0) | none => (path, 0)
   set { a with docs := a.docs ++ [d], next := a.next + 1, goal := some goal }
@@ -414,18 +415,20 @@ def deleteLines (d : Doc) : Page App Unit := do
 
 /-! ## 尋找和取代 -/
 
+/-- 跳到下一個 `a` 或 `b`（字的編號）。大部分的時間花在這裡，所以寫得很省。 -/
+def jump (a b : Nat) : List Char → Nat → List Char × Nat
+  | [], i => ([], i)
+  | c :: rest, i => if Nat.beq c.toNat a then (c :: rest, i) else if Nat.beq c.toNat b then (c :: rest, i) else jump a b rest (i + 1)
+
 /-- `q` 在一行裡的每個位置。`fold`：不分大小寫（`q` 要先變成小寫）。 -/
 partial def spots (q : List Char) (fold : Bool) (cs : List Char) (i : Nat) (acc : List Nat) : List Nat :=
-  match cs with
-  | [] => acc.reverse
-  | c :: rest =>
-    let same (a b : Char) : Bool := a == (if fold then b.toLower else b)
-    if !same (q.headD ' ') c then spots q fold rest (i + 1) acc
-    else
-      let part := cs.take q.length
-      if part.length == q.length && (List.zipWith same q part).all id then
-        spots q fold (cs.drop q.length) (i + q.length) (i :: acc)
-      else spots q fold rest (i + 1) acc
+  let first := q.headD ' '
+  match jump first.toNat (if fold then first.toUpper else first).toNat cs i with
+  | ([], _) => acc.reverse
+  | (cs, i) =>
+    let part := cs.take q.length
+    if (if fold then part.map Char.toLower else part) == q then spots q fold (cs.drop q.length) (i + q.length) (i :: acc)
+    else spots q fold (cs.drop 1) (i + 1) acc
 
 def spotsIn (q line : String) : List Nat :=
   let fold := !q.any (·.isUpper)
@@ -554,7 +557,8 @@ def symbols (d : Doc) : List Item :=
     "interface type func").words
   let skip := ["partial", "pub", "private", "protected", "noncomputable", "export", "async", "default", "unsafe", "static"]
   d.lines.enum.filterMap (fun (i, s) =>
-    let ws := (s.take 120).words.dropWhile skip.contains
+    let first := s.trimLeft.takeWhile (· != ' ')
+    let ws := if words.contains first || skip.contains first || s.startsWith "#" then (s.take 120).words.dropWhile skip.contains else []
     if words.contains (ws.headD "") || d.lang == "md" && s.startsWith "#" then
       some ⟨" ".intercalate (ws.take 5), s!"第 {i + 1} 行", s!"line {i + 1}"⟩ else none)
 

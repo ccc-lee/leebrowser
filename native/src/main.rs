@@ -1,4 +1,4 @@
-//! `leepage PORT`: runs the Lee program of one page for leebrowser, in a process of its own.
+//! `leepage PORT SECONDS`: runs the Lee program of one page for leebrowser, in a process of its own.
 //!
 //! It connects to the browser on 127.0.0.1:PORT. Both ways, a message is its length in bytes, a line
 //! break and the text. The first one is the program; the answer is empty when it is ready, else the
@@ -10,7 +10,7 @@
 //!   solver), and it can import `Std` only;
 //! - `effects` walks everything the program can reach and turns it down if a primitive of the VM in
 //!   there is not on the list of pure ones: no files, processes, network, clock, memory or C;
-//! - `watch` ends the process when an answer takes too long;
+//! - `watch` ends the process when an answer takes too long (SECONDS for an event);
 //! - `Limited` ends it when it uses too much memory.
 
 use lee_core::{Expr, Name};
@@ -26,7 +26,6 @@ use std::time::{Duration, Instant};
 
 const MEMORY: usize = 1 << 30;
 const CHECK_SECONDS: u64 = 20;
-const EVENT_SECONDS: u64 = 3;
 
 /// The page API, in front of every page's program.
 const PAGE: &str = include_str!("../../src/Page.lee");
@@ -210,7 +209,7 @@ fn changes(v: &Value) -> Option<String> {
     Some(out)
 }
 
-fn serve(mut out: TcpStream, start: Instant) -> Option<()> {
+fn serve(mut out: TcpStream, start: Instant, seconds: u64) -> Option<()> {
     let mut inp = BufReader::new(out.try_clone().ok()?);
     let due = |s: u64| DUE.store(start.elapsed().as_millis() as u64 + s * 1000, Relaxed);
     let program = receive(&mut inp)?;
@@ -263,7 +262,7 @@ fn serve(mut out: TcpStream, start: Instant) -> Option<()> {
     loop {
         DUE.store(0, Relaxed);
         let event = receive(&mut inp)?;
-        due(EVENT_SECONDS);
+        due(seconds);
         let mut args = vec![state.clone()];
         args.extend(fields.read(&event)?);
         // A handler that panics leaves the state as it was.
@@ -286,8 +285,11 @@ fn main() {
     std::env::set_var("LEE_META_WHNF", "1");
     std::env::set_var("LEE_Z3", "/nonexistent");
     std::env::remove_var("LEE_CACHE_DIR");
-    let Some(port) = std::env::args().nth(1).and_then(|p| p.parse::<u16>().ok()) else {
-        eprintln!("usage: leepage PORT (leebrowser starts it)");
+    let mut args = std::env::args().skip(1);
+    let port = args.next().and_then(|p| p.parse::<u16>().ok());
+    let seconds = args.next().and_then(|s| s.parse::<u64>().ok());
+    let (Some(port), Some(seconds)) = (port, seconds) else {
+        eprintln!("usage: leepage PORT SECONDS (leebrowser starts it)");
         std::process::exit(2);
     };
     let Ok(browser) = TcpStream::connect(("127.0.0.1", port)) else {
@@ -296,5 +298,5 @@ fn main() {
     std::thread::spawn(move || watch(start));
     // The checker recurses deeply, as `lee` itself does.
     let page = std::thread::Builder::new().stack_size(256 << 20);
-    let _ = page.spawn(move || serve(browser, start)).map(|t| t.join());
+    let _ = page.spawn(move || serve(browser, start, seconds)).map(|t| t.join());
 }

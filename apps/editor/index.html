@@ -17,7 +17,7 @@
     </section>
     <section id="search" hidden>
       <h2>搜尋</h2>
-      <input id="what" placeholder="搜尋，按 Enter" onkeydown="searchNow" keys="Enter">
+      <input id="what" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="搜尋，按 Enter" onkeydown="searchNow" keys="Enter">
       <div id="found"></div>
     </section>
   </aside>
@@ -26,9 +26,9 @@
     <div id="clash" class="notice" hidden>磁碟上的檔案已經被別的程式改過或刪掉了。
       <button onclick="saveMine">用我的版本覆蓋</button><button onclick="takeTheirs">改用磁碟上的版本</button></div>
     <div id="find" class="notice" hidden>
-      <input id="f" placeholder="尋找" oninput="findTyped" onkeydown="findKey" keys="Enter Shift+Enter Escape">
+      <input id="f" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="尋找" oninput="findTyped" onkeydown="findKey" keys="Enter Shift+Enter Escape">
       <button title="上一個 (Shift+Enter)" onclick="findPrev">↑</button><button title="下一個 (Enter)" onclick="findNext">↓</button>
-      <input id="r" placeholder="取代成" onkeydown="replaceKey" keys="Enter Escape">
+      <input id="r" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="取代成" onkeydown="replaceKey" keys="Enter Escape">
       <button onclick="replaceOne">取代</button><button onclick="replaceAll">全部取代</button>
       <span id="count"></span><button title="關閉 (Esc)" onclick="closeFind">✕</button></div>
     <div id="editors"></div>
@@ -40,7 +40,7 @@
   <footer><span id="note"></span><span id="place"></span><span id="kind"></span></footer>
 </div>
 <div id="palette" hidden>
-  <input id="q" oninput="typed" onkeydown="picking" keys="ArrowUp ArrowDown Enter Escape">
+  <input id="q" spellcheck="false" autocorrect="off" autocapitalize="off" oninput="typed" onkeydown="picking" keys="ArrowUp ArrowDown Enter Escape">
   <div id="items"></div>
 </div>
 

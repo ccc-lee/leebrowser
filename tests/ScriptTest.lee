@@ -23,7 +23,7 @@ def readable (s : String) : String := s.replace "\u{1f}" " " |>.replace "\u{1e}"
 
 /-- Starts the program and sends an event to each handler; `short` cuts the answer. -/
 def try' (name source : String) (handlers : List String) (short : String → String) : IO Unit := do
-  match ← Script.start source handlers with
+  match ← Script.start source handlers 3 with
   | .error e => IO.println s!"{name}: {short e}"
   | .ok s =>
     let mut out : List String := []

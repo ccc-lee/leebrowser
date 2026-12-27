@@ -24,3 +24,5 @@ jobs:
         working-directory: leebrowser
       - run: sh tests/ui.sh
         working-directory: leebrowser
+      - run: sh tests/keys.sh
+        working-directory: leebrowser
